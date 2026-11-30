@@ -130,7 +130,7 @@ spec:
                   value: "{{inputs.parameters.pair-dir}}/ground-reference-trees.gpkg"
                 - name: ground-reference-bounds-output-file
                   value: "{{inputs.parameters.pair-dir}}/ground-reference-bounds.gpkg"
-          - name: download-input-data
+          - name: download-chm
             template: download-input-data
             depends: "prepare-ground-reference-data.Succeeded"
             arguments:
@@ -145,15 +145,19 @@ spec:
                   value: "{{inputs.parameters.photogrammetry-id}}"
                 - name: local-dir
                   value: "{{inputs.parameters.pair-dir}}"
+                - name: file-suffixes
+                  value: '["_chm-mesh.tif"]'
+                - name: file-keys
+                  value: '["chm"]'
           - name: register-trees
             template: register-trees
-            depends: "download-input-data.Succeeded"
+            depends: "download-chm.Succeeded"
             arguments:
               parameters:
                 - name: input-trees-file
                   value: "{{tasks.prepare-ground-reference-data.outputs.parameters.ground-reference-trees-output-file}}"
                 - name: CHM-file
-                  value: '{{=jsonpath(tasks["download-input-data"].outputs.parameters["local-files"], "$.chm")}}'
+                  value: '{{=jsonpath(tasks["download-chm"].outputs.parameters["local-files"], "$.chm")}}'
                 - name: min-tree-height
                   value: "{{workflow.parameters.MIN_TREE_HEIGHT}}"
                 - name: output-shift-file
@@ -176,11 +180,50 @@ spec:
                 - name: input-bounds-file
                   value: "{{tasks.prepare-ground-reference-data.outputs.parameters.ground-reference-bounds-output-file}}"
                 - name: CHM-file
-                  value: '{{=jsonpath(tasks["download-input-data"].outputs.parameters["local-files"], "$.chm")}}'
+                  value: '{{=jsonpath(tasks["download-chm"].outputs.parameters["local-files"], "$.chm")}}'
                 - name: shift-file
                   value: "{{tasks.register-trees.outputs.parameters.shift-file}}"
                 - name: output-vis-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/shifts-to-validate/{{inputs.parameters.mission-id}}_{{inputs.parameters.plot-id}}.png"
+
+          # Download the orthomosaic for manual review
+          - name: download-orthomosaic
+            template: download-input-data
+            depends: "check-quality.Succeeded"
+            when: "{{tasks.check-quality.outputs.result}} > {{workflow.parameters.RATIO_QUALITY_METRIC_THRESHOLD}}"
+            arguments:
+              parameters:
+                - name: mission-id
+                  value: "{{inputs.parameters.mission-id}}"
+                - name: s3-bucket
+                  value: "{{workflow.parameters.S3_BUCKET_PUBLIC}}"
+                - name: s3-data-folder
+                  value: "{{workflow.parameters.S3_DATA_FOLDER}}"
+                - name: photogrammetry-id
+                  value: "{{inputs.parameters.photogrammetry-id}}"
+                - name: local-dir
+                  value: "{{inputs.parameters.pair-dir}}"
+                - name: file-suffixes
+                  value: '["_ortho-dsm-ptcloud.tif"]'
+                - name: file-keys
+                  value: '["ortho"]'
+
+          # Save a copy of the trees shifted based on the output file, for pairs needing manual review.
+          # Written next to the unshifted trees in pair-dir. pair-dir is only deleted by
+          # upload-shift-file, which doesn't run for these pairs, so the file is kept for the reviewer.
+          - name: shift-trees
+            template: shift-trees
+            depends: "check-quality.Succeeded"
+            when: "{{tasks.check-quality.outputs.result}} > {{workflow.parameters.RATIO_QUALITY_METRIC_THRESHOLD}}"
+            arguments:
+              parameters:
+                - name: input-trees-file
+                  value: "{{tasks.prepare-ground-reference-data.outputs.parameters.ground-reference-trees-output-file}}"
+                - name: input-shift-file
+                  value: "{{tasks.register-trees.outputs.parameters.shift-file}}"
+                - name: output-shifted-trees-file
+                  value: "{{inputs.parameters.pair-dir}}/ground-reference-trees_shifted.gpkg"
+
           - name: upload-shift-file
             template: rclone-upload-template
             depends: "check-quality.Succeeded"
@@ -331,8 +374,10 @@ spec:
           ground_reference_bounds.to_file(ground_reference_bounds_output_file)
 
     # Download photogrammetry products (for a single or composite mission) from S3 to the shared volume.
-    # Returns a JSON dict of local file paths via outputs.parameters.local-files.
-    # Keys: chm. Fails if any expected file is missing.
+    # Downloads <mission-id><suffix> for each entry in file-suffixes.
+    # Returns a JSON dict of local file paths via outputs.parameters.local-files, mapping each entry
+    # of file-keys to the file downloaded for the suffix at the same position.
+    # Fails if any expected file is missing.
     # S3 source path: <s3-bucket>/<S3_DATA_FOLDER>/<mission-id>/<photogrammetry-id>/full/
     - name: download-input-data
       inputs:
@@ -344,6 +389,12 @@ spec:
             value: "{{workflow.parameters.S3_DATA_FOLDER}}"
           - name: photogrammetry-id
           - name: local-dir
+          # JSON array of filename suffixes to download, appended to the mission ID,
+          # e.g. '["_chm-mesh.tif"]'. Must not contain spaces.
+          - name: file-suffixes
+          # JSON array of keys for the output dict, one per suffix in the same order, e.g. '["chm"]'.
+          # Must not contain spaces.
+          - name: file-keys
       outputs:
         parameters:
           - name: local-files
@@ -361,8 +412,24 @@ spec:
             MISSION_ID="{{inputs.parameters.mission-id}}"
             LOCAL_DIR="{{inputs.parameters.local-dir}}"
             S3_SRC="s3:{{inputs.parameters.s3-bucket}}/{{inputs.parameters.s3-data-folder}}/${MISSION_ID}/{{inputs.parameters.photogrammetry-id}}/full/"
-            # TODO this could also be updated to include the tree top files
-            INCLUDES="--include ${MISSION_ID}_chm-mesh.tif"
+            # The JSON arrays are converted to space-separated lists by Argo, since the rclone
+            # image has no JSON parser
+            SUFFIXES="{{=sprig.join(' ', fromJSON(inputs.parameters['file-suffixes']))}}"
+            KEYS="{{=sprig.join(' ', fromJSON(inputs.parameters['file-keys']))}}"
+
+            set -- $SUFFIXES
+            N_SUFFIXES=$#
+            set -- $KEYS
+            N_KEYS=$#
+            if [ "$N_SUFFIXES" -eq 0 ] || [ "$N_SUFFIXES" -ne "$N_KEYS" ]; then
+              echo "[download] ERROR: file-suffixes and file-keys must be non-empty and the same length, got ${N_SUFFIXES} suffixes and ${N_KEYS} keys"
+              exit 1
+            fi
+
+            INCLUDES=""
+            for SUFFIX in $SUFFIXES; do
+              INCLUDES="$INCLUDES --include ${MISSION_ID}${SUFFIX}"
+            done
 
             mkdir -p "$LOCAL_DIR"
 
@@ -371,18 +438,23 @@ spec:
               --transfers 1 --checkers 1 --retries 5 --retries-sleep=15s \
               --stats 15s --stats-log-level NOTICE
 
-            CHM_FILE="${LOCAL_DIR}/${MISSION_ID}_chm-mesh.tif"
+            # Verify all expected files were downloaded, and build a JSON dict mapping each key to
+            # its file. The positional parameters still hold the keys, consumed in step with the
+            # suffixes.
+            JSON=""
+            for SUFFIX in $SUFFIXES; do
+              KEY="$1"
+              shift
+              FILE="${LOCAL_DIR}/${MISSION_ID}${SUFFIX}"
+              if [ ! -f "$FILE" ]; then
+                echo "[download] ERROR: Expected file not found: $FILE"
+                exit 1
+              fi
+              echo "[download] Verified ${KEY}: ${FILE}"
+              JSON="${JSON:+${JSON},}\"${KEY}\":\"${FILE}\""
+            done
 
-            # Verify all expected files were downloaded
-            if [ ! -f "$CHM_FILE" ]; then
-              echo "[download] ERROR: Expected file not found: $CHM_FILE"
-              exit 1
-            fi
-            echo "Verified CHM download"
-
-            # Build JSON dict of downloaded file paths
-            printf '{"chm":"%s"}' "$CHM_FILE" \
-              > /tmp/file-paths.json
+            printf '{%s}' "$JSON" > /tmp/file-paths.json
 
             echo "[download] File paths written to /tmp/file-paths.json"
         resources:
@@ -515,6 +587,43 @@ spec:
             "{{inputs.parameters.shift-file}}",
             "--visualization-output-file",
             "{{inputs.parameters.output-vis-file}}"]
+
+    - name: shift-trees
+      inputs:
+        parameters:
+          - name: input-trees-file
+          - name: input-shift-file
+          - name: output-shifted-trees-file
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      script:
+        image: ghcr.io/open-forest-observatory/tree-registration-and-matching:{{workflow.parameters.TRAM_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        resources:
+          requests:
+            cpu: 1
+            memory: "2Gi"
+          limits:
+            memory: "2Gi"
+        command: ["python"]
+        source: |
+          trees_file = "{{inputs.parameters.input-trees-file}}"
+          shift_file = "{{inputs.parameters.input-shift-file}}"
+          output_shifted_trees_file = "{{inputs.parameters.output-shifted-trees-file}}"
+
+          from pathlib import Path
+          import geopandas as gpd
+
+          from tree_registration_and_matching.utils import translate_by_shift
+
+          input_trees = gpd.read_file(trees_file)
+
+          shifted_trees = translate_by_shift(shift_file, input_trees)
+
+          Path(output_shifted_trees_file).parent.mkdir(exist_ok=True, parents=True)
+          shifted_trees.to_file(output_shifted_trees_file)
 
     # --------- RCLONE UPLOAD ---------
     # Uploads the two final output files to S3, then cleans up the local dataset directory.
