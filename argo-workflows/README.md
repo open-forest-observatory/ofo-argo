@@ -178,6 +178,6 @@ First, the photogrammetry products (mesh, mesh metadata, cameras, and log file) 
 
 - **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download and unzip the imagery.
 
-- **`GEOGRAYPHER_IMAGE_TAG`** (default: `"main"`): Version tag for the geograypher Docker image, used to chip the equirectangular images into cube-map views and to project the segmentations onto the mesh.
+- **`GEOGRAYPHER_IMAGE_TAG`** (default: `"main"`): Version tag for the geograypher Docker image, used to resample the equirectangular images into cube-map views and to project the segmentations onto the mesh.
 
-- **`MMSEGMENTATION_IMAGE_TAG`** (default: `"main"`): Version tag for the mmsegmentation Docker image, used to segment the chipped images.
+- **`MMSEGMENTATION_IMAGE_TAG`** (default: `"main"`): Version tag for the mmsegmentation Docker image, used to segment the resampled images.

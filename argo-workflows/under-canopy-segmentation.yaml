@@ -118,18 +118,18 @@ spec:
                   value: "[\"{{workflow.parameters.S3_IMAGERY_FOLDER}}/{{inputs.parameters.collect-id}}/images/{{inputs.parameters.collect-id}}_images.zip\"]"
                 - name: download-folder
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.collect-id}}/imagery-downloads"
-          - name: chip-images
-            template: chip-images
+          - name: sample-cubemap-images
+            template: sample-cubemap-images
             depends: "download-imagery.Succeeded"
             arguments:
               parameters:
                 - name: image-folder
                   value: "{{tasks.download-imagery.outputs.parameters.output-folder}}/{{inputs.parameters.collect-id}}_images"
                 - name: output-folder
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.collect-id}}/chipped"
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.collect-id}}/cube-mapped-images"
           - name: segment-images
             template: segment-images
-            depends: "chip-images.Succeeded"
+            depends: "sample-cubemap-images.Succeeded"
             arguments:
               parameters:
                 - name: collect-id
@@ -139,7 +139,7 @@ spec:
                 - name: model-path
                   value: "{{workflow.parameters.MODEL_PATH}}"
                 - name: image-folder
-                  value: "{{tasks.chip-images.outputs.parameters.output-folder}}"
+                  value: "{{tasks.sample-cubemap-images.outputs.parameters.output-folder}}"
           - name: project-segmentations
             template: project-segmentations
             depends: "segment-images.Succeeded && download-photogrammetry-data.Succeeded"
@@ -154,7 +154,7 @@ spec:
                 - name: cameras-file
                   value: '{{=jsonpath(tasks["download-photogrammetry-data"].outputs.parameters["local-files"], "$.cameras")}}'
                 - name: image-folder
-                  value: "{{tasks.chip-images.outputs.parameters.output-folder}}"
+                  value: "{{tasks.sample-cubemap-images.outputs.parameters.output-folder}}"
                 - name: label-folder
                   value: "{{tasks.segment-images.outputs.parameters.output-folder}}"
                 - name: original-image-folder
@@ -337,7 +337,7 @@ spec:
           - name: output-folder
             value: "{{inputs.parameters.download-folder}}"
 
-    - name: chip-images
+    - name: sample-cubemap-images
       inputs:
         parameters:
           - name: image-folder
