@@ -5,7 +5,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 
 ## Inputs
 ### Workflow-level inputs
-- **Which datasets to run**: A text file on the mounted volume with one dataset name per line and no header. Blank lines are ignored. This file is pointed to by the `DATASETS_FILE` workflow parameter. Each dataset name is a mission composite ID: two `ofo_drone_mission_id`s, each padded to six digits, joined by an `_` (e.g. `000001_000002`). The workflow currently assumes this paired format, since the constituent mission IDs used to find the raw imagery are taken from the first and last six characters of the name. An example file:
+- **Which datasets to run**: A text file on the mounted volume with one dataset name per line and no header. Blank lines are ignored. This file is pointed to by the `DATASETS_FILE` workflow parameter. Each dataset name is the ID the photogrammetry products are stored under on S3: either a single `ofo_drone_mission_id` padded to six digits (e.g. `000001`), or a mission composite ID of two such IDs joined by an `_` (e.g. `000001_000002`). The name is split on `_` to find the raw imagery of each constituent mission. An example file:
   ```
   000001_000002
   001439_001440
@@ -13,15 +13,19 @@ Each dataset listed in the datasets file is processed independently and in paral
 - **Classification models**: Two `MMPretrain` models, each consisting of a weights file and a matching config file on the mounted volume. The species model is set by `SPECIES_MODEL_PATH` and `SPECIES_CONFIG_PATH`, and the live/dead model by `LD_MODEL_PATH` and `LD_CONFIG_PATH`. The predicted values written to the outputs are the class names defined by each model. `<!-- TODO: current recommended model/config paths on /ofo-share, and the classes each predicts -->`
 
 ### Per-dataset inputs
-- **Photogrammetry products**: The cameras file, mesh, CHM and DTM must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_ID}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif` and `{dataset_name}_dtm-ptcloud.tif`. The dataset fails if any of these is missing.
+- **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_ID}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
 - **Raw images**: The zipped images of each constituent mission, at `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`.
 - **Image subset list**: A text file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{dataset_name}_images_subset.txt` listing the image IDs (filenames without extension) that were used for photogrammetry, one per line. Downloaded images not in this list are deleted. This file is produced during photogrammetry config prep (`photogrammetry-config-prep/create-derived-configs-paired-mission.py`).
-- **Original image location**: The cameras file records the paths the images had when photogrammetry was run. To match rendered views back to the downloaded images, the workflow needs that original location, which is expected to be `{PHOTOGRAMMETRY_IMAGERY_FOLDER}/{dataset_name}/photogrammetry/downloaded-raw-imagery`. This means a single run assumes all datasets were processed by the same photogrammetry run. `<!-- TODO: how to determine the correct PHOTOGRAMMETRY_IMAGERY_FOLDER value for a given set of datasets -->`
+- **Values read from the photogrammetry log**: Two values are read from the configuration section at the end of each dataset's log, so they don't need to be supplied and can differ between datasets in the same run:
+  - The **mesh CRS** is the EPSG code in `project_crs` (e.g. `EPSG::32610` gives `32610`). This assumes the mesh was exported in the project CRS, the same assumption made by `multiview-training-data-prep.yaml`.
+  - The **original image location** is taken from the first `photo_path` entry, up to and including `downloaded-raw-imagery`. The cameras file records the paths the images had when photogrammetry was run, and the workflow needs this location to match rendered views back to the downloaded images.
+
+  The dataset fails (i.e. the pod errors with a task-specific error) if either value can't be parsed.
 
 ## Steps
 The workflow completes the following steps for each dataset.
-- **Downloading photogrammetry products**: Download the mesh, cameras, CHM and DTM from S3.
-- **Downloading imagery**: Download and unzip the images of both constituent missions, then delete any image not in the image subset list. This runs in parallel with the steps below until chipping.
+- **Downloading photogrammetry products**: Download the mesh, cameras, CHM, DTM and log from S3, and read the mesh CRS and original image location from the log.
+- **Downloading imagery**: Download and unzip the images of each constituent mission, then delete any image not in the image subset list. This runs in parallel with the steps below until chipping.
 - **Tree detection**: Using the two-stage geometric detector from [tree-detection-framework](https://github.com/open-forest-observatory/tree-detection-framework), first detect tree tops from the CHM and then segment the crowns with watershed. This produces a tree tops file and a tree crowns file, linked by the crown's `treetop_unique_ID` field. Detector settings other than `CHIP_SIZE` and `CHIP_STRIDE` (resolution of 0.12 m, raster blur sigma of 0.333, 10 m edge suppression, and the tree top detector's `b` and `c` coefficients) are fixed in the workflow file.
 - **Instance ID rendering**: Using [geograypher](https://github.com/open-forest-observatory/geograypher), render the `unique_ID` field of the tree crowns to the perspective of each image, using the mesh, cameras and DTM, with a 2 m ground height threshold. These renders are saved in a folder structure that parallels the input imagery.
 - **Chipping**: Crop out the view of each tree from each image and mask the background. The output has one folder of chips per input image, and within that folder each chip is named by the `unique_ID` of the tree crown that generated it.
@@ -45,8 +49,6 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`DATASETS_FILE`** (required): Path to the datasets file on the mounted volume, as described above.
 
-- **`PHOTOGRAMMETRY_IMAGERY_FOLDER`** (required): The leading path to where the images were located when photogrammetry was run, as described above.
-
 - **`SPECIES_MODEL_PATH`** (required): Path to the trained `MMPretrain` species model weights on the mounted volume.
 
 - **`SPECIES_CONFIG_PATH`** (required): Path to the `MMPretrain` config file that matches `SPECIES_MODEL_PATH`.
@@ -69,8 +71,6 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`TEMP_FOLDER`** (default: `"/data/argo-output/temp-dir"`): Base directory for temporary products. All temp outputs for a dataset are saved under `TEMP_FOLDER/<workflow-name>/<dataset-name>/`.
 
-- **`MESH_CRS`** (default: `26910`): EPSG code of the CRS the photogrammetry mesh is in. `<!-- TODO: confirm whether 26910 is correct for all mission composites, or when this needs to change -->`
-
 - **`CHIP_SIZE`** (default: `4000`): Size, in pixels, of the tiles the CHM is split into for tree detection.
 
 - **`CHIP_STRIDE`** (default: `3600`): Stride, in pixels, between CHM tiles for tree detection. Should be smaller than `CHIP_SIZE` so tiles overlap.
@@ -90,7 +90,6 @@ Trees that were not visible in any image have empty values in these columns. The
 ```
 argo submit -n argo argo-workflows/species-prediction-workflow.yaml \
   -p DATASETS_FILE="<path to datasets file>" \
-  -p PHOTOGRAMMETRY_IMAGERY_FOLDER="<path to imagery used during photogrammetry>" \
   -p SPECIES_MODEL_PATH="<path to species model .pth>" \
   -p SPECIES_CONFIG_PATH="<path to species model config .py>" \
   -p LD_MODEL_PATH="<path to live/dead model .pth>" \
