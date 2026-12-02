@@ -48,7 +48,7 @@ spec:
         value: "drone/mission-composites_01"
       - name: S3_IMAGERY_FOLDER
         value: "drone/missions_03"
-      - name: PHOTOGRAMMETRY_ID
+      - name: PHOTOGRAMMETRY_SUBFOLDER
         value: "photogrammetry_01"
       # All per-dataset temp products and outputs are saved under:
       # TEMP_FOLDER/{{workflow.name}}/{{dataset-name}}/
@@ -74,9 +74,7 @@ spec:
         value: "main"
       - name: CV_UTILS_IMAGE_TAG
         value: "main"
-      - name: S3_PHOTOGRAMMETRY_SUBFOLDER
-        value: "photogrammetry_01"
-      - name: S3_DETECTED_TREES_SUBFOLDER
+      - name: DETECTED_TREES_SUBFOLDER
         value: "detected-trees_0001"
 
   # Defining where to read raw drone imagery data and write out imagery products to `/ofo-share`
@@ -250,7 +248,7 @@ spec:
 ## Definitions of individual steps (templates)
     # Download mission composite photogrammetry products (cameras, CHM, DTM, mesh, log) from S3 to
     # the shared volume.
-    # S3 source path: <s3-bucket>/<s3-data-folder>/<mission-id>/<PHOTOGRAMMETRY_ID>/full/
+    # S3 source path: <s3-bucket>/<s3-data-folder>/<mission-id>/<PHOTOGRAMMETRY_SUBFOLDER>/full/
     # The mesh CRS is parsed from the "project_crs:" line of the log file, and the raw-imagery
     # download root is parsed from the first entry of the log's "photo_path" list (the same
     # approach as multiview-training-data-prep.yaml), so neither needs to be supplied by the user.
@@ -287,7 +285,7 @@ spec:
             set -euo pipefail
             MISSION_ID="{{inputs.parameters.mission-id}}"
             LOCAL_DIR="{{inputs.parameters.local-dir}}"
-            S3_SRC="s3:{{inputs.parameters.s3-bucket}}/{{inputs.parameters.s3-data-folder}}/${MISSION_ID}/{{workflow.parameters.PHOTOGRAMMETRY_ID}}/full/"
+            S3_SRC="s3:{{inputs.parameters.s3-bucket}}/{{inputs.parameters.s3-data-folder}}/${MISSION_ID}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/full/"
             INCLUDES="--include ${MISSION_ID}_cameras.xml --include ${MISSION_ID}_chm-mesh.tif --include ${MISSION_ID}_dtm-ptcloud.tif --include ${MISSION_ID}_mesh.ply --include ${MISSION_ID}_log.txt"
 
             mkdir -p "$LOCAL_DIR"
@@ -745,7 +743,7 @@ spec:
             set -euo pipefail
             DATASET_DIR="{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}"
             SRC="$DATASET_DIR/"
-            DST="s3:{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.S3_PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.S3_DETECTED_TREES_SUBFOLDER}}"
+            DST="s3:{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.DETECTED_TREES_SUBFOLDER}}"
 
             echo "[rclone] Uploading selected files from $SRC -> $DST"
             rclone copy "$SRC" "$DST" \

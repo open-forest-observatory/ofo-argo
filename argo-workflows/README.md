@@ -13,7 +13,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 - **Classification models**: Two `MMPretrain` models, each consisting of a weights file and a matching config file on the mounted volume. The species model is set by `SPECIES_MODEL_PATH` and `SPECIES_CONFIG_PATH`, and the live/dead model by `LD_MODEL_PATH` and `LD_CONFIG_PATH`. The predicted values written to the outputs are the class names defined by each model. `<!-- TODO: current recommended model/config paths on /ofo-share, and the classes each predicts -->`
 
 ### Per-dataset inputs
-- **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_ID}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
+- **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
 - **Raw images**: The zipped images of each constituent mission, at `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`.
 - **Image subset list**: A text file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{dataset_name}_images_subset.txt` listing the image IDs (filenames without extension) that were used for photogrammetry, one per line. Downloaded images not in this list are deleted. This file is produced during photogrammetry config prep (`photogrammetry-config-prep/create-derived-configs-paired-mission.py`).
 - **Values read from the photogrammetry log**: Two values are read from the configuration section at the end of each dataset's log, so they don't need to be supplied and can differ between datasets in the same run:
@@ -34,7 +34,7 @@ The workflow completes the following steps for each dataset.
 - **Upload and cleanup**: Upload the final tree tops and tree crowns files to S3, then delete all of the dataset's local temporary files.
 
 ## Outputs
-For each dataset, two files are uploaded to `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{S3_PHOTOGRAMMETRY_SUBFOLDER}/{S3_DETECTED_TREES_SUBFOLDER}/`:
+For each dataset, two files are uploaded to `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/{DETECTED_TREES_SUBFOLDER}/`:
 - `{dataset_name}_detected-tree-crowns_classified.gpkg`: the detected crown polygons.
 - `{dataset_name}_detected-tree-tops_classified.gpkg`: the detected tree top points.
 
@@ -63,11 +63,9 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing the zipped raw imagery for each individual mission.
 
-- **`PHOTOGRAMMETRY_ID`** (default: `"photogrammetry_01"`): Which photogrammetry run's products to download.
+- **`PHOTOGRAMMETRY_SUBFOLDER`** (default: `"photogrammetry_01"`): Which photogrammetry run to use. Products are downloaded from, and outputs uploaded to, this subfolder of each dataset.
 
-- **`S3_PHOTOGRAMMETRY_SUBFOLDER`** (default: `"photogrammetry_01"`): The photogrammetry subfolder that outputs are uploaded under. This is separate from `PHOTOGRAMMETRY_ID`, but in normal use the two should match.
-
-- **`S3_DETECTED_TREES_SUBFOLDER`** (default: `"detected-trees_0001"`): Subfolder that the output tree files are uploaded to. Change this to avoid overwriting the outputs of a previous run.
+- **`DETECTED_TREES_SUBFOLDER`** (default: `"detected-trees_0001"`): Subfolder that the output tree files are uploaded to. Change this to avoid overwriting the outputs of a previous run.
 
 - **`TEMP_FOLDER`** (default: `"/data/argo-output/temp-dir"`): Base directory for temporary products. All temp outputs for a dataset are saved under `TEMP_FOLDER/<workflow-name>/<dataset-name>/`.
 
