@@ -6,7 +6,7 @@ spec:
   entrypoint: main
   # Max concurrent projects to process in parallel. Edit this value directly to change.
   # (Argo doesn't support parameter substitution for integer fields like parallelism)
-  parallelism: 18
+  parallelism: 24
 
   # Set imagePullPolicy for all containers in the workflow
   podSpecPatch: |
@@ -250,8 +250,8 @@ spec:
     # the shared volume.
     # S3 source path: <s3-bucket>/<s3-data-folder>/<mission-id>/<PHOTOGRAMMETRY_SUBFOLDER>/full/
     # The mesh CRS is parsed from the "project_crs:" line of the log file, and the raw-imagery
-    # download root is parsed from the first entry of the log's "photo_path" list (the same
-    # approach as multiview-training-data-prep.yaml), so neither needs to be supplied by the user.
+    # download root is parsed from the first camera label in the cameras file, so neither needs to
+    # be supplied by the user.
     # Returns a JSON dict of local file paths via outputs.parameters.local-files. Keys: camera,
     # chm, dtm, mesh. Also returns a JSON dict of constants via outputs.parameters.constants. Keys:
     # mesh_crs, original_photogrammetry_imagery_download_root.
@@ -321,24 +321,21 @@ spec:
             echo "[download] Parsed mesh CRS: $MESH_CRS"
 
             # --- Folder where the images were located when photogrammetry was run ---
-            # The cameras file references images by the paths they had during the photogrammetry
-            # run. The log's "photo_path" list (under the "project:" key) holds those paths, of the
-            # form "{root}/{dataset}/photogrammetry/downloaded-raw-imagery/...". Take the first
-            # entry (list items only start capturing right after the "  photo_path:" key, so this
-            # can't be confused with other lists in the file) and keep the portion up to and
-            # including "downloaded-raw-imagery".
-            FIRST_PHOTO_PATH=$(awk '
-              /^  photo_path:$/ { capture=1; next }
-              capture && /^  - / { sub(/^  - /, ""); print; exit }
-              capture { exit }
-            ' "$LOG_FILE")
+            # The cameras file references each image by the absolute path it had during the
+            # photogrammetry run, stored as the camera's label, e.g.
+            # <camera id="0" ... label="{root}/{dataset}/photogrammetry/downloaded-raw-imagery/...">.
+            # Take the first camera's label and keep the portion up to and including
+            # "downloaded-raw-imagery". This is read from the cameras file rather than the log's
+            # "photo_path" list because runs resumed from a saved project have no photo_path, and
+            # their images keep the paths from the run that first added them.
+            FIRST_PHOTO_PATH=$(grep -m1 '<camera ' "$CAMERA_FILE" | sed -n 's/.*label="\([^"]*\)".*/\1/p' || true)
             if [ -z "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: Could not parse photo_path from log file: $LOG_FILE"
+              echo "[download] ERROR: Could not parse a camera label from cameras file: $CAMERA_FILE"
               exit 1
             fi
             PHOTOGRAMMETRY_DOWNLOAD_ROOT="${FIRST_PHOTO_PATH%%downloaded-raw-imagery/*}downloaded-raw-imagery"
             if [ "$PHOTOGRAMMETRY_DOWNLOAD_ROOT" = "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: 'downloaded-raw-imagery' not found in photo_path: $FIRST_PHOTO_PATH"
+              echo "[download] ERROR: 'downloaded-raw-imagery' not found in first camera label: $FIRST_PHOTO_PATH"
               exit 1
             fi
             echo "[download] Parsed photogrammetry download root: $PHOTOGRAMMETRY_DOWNLOAD_ROOT"
