@@ -1,7 +1,7 @@
 # Tree Detection and Attribute Prediction
 The `species-prediction-workflow.yaml` workflow detects individual trees from drone photogrammetry products and predicts the species and live/dead status of each one. Like the training workflows, the models operate on each individual view of a tree taken from the raw drone images, rather than on the orthomosaic. Per-view predictions are then aggregated by majority vote into one prediction per tree. This workflow requires that photogrammetry and post-processing have been run on the corresponding datasets, and that species and live/dead classification models have been trained (for example with `train-classification-model.yaml`).
 
-Each dataset listed in the datasets file is processed independently and in parallel (up to 18 at once, set by `spec.parallelism` in the workflow file; this must be edited directly since Argo does not support parameter substitution for it). If one dataset fails, the others continue.
+Each dataset listed in the datasets file is processed independently and in parallel (up to 24 at once, set by `spec.parallelism` in the workflow file; this must be edited directly since Argo does not support parameter substitution for it). If one dataset fails, the others continue.
 
 ## Inputs
 ### Workflow-level inputs
