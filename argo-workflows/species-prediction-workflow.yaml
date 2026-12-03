@@ -6,7 +6,7 @@ spec:
   entrypoint: main
   # Max concurrent projects to process in parallel. Edit this value directly to change.
   # (Argo doesn't support parameter substitution for integer fields like parallelism)
-  parallelism: 18
+  parallelism: 24
 
   # Set imagePullPolicy for all containers in the workflow
   podSpecPatch: |
@@ -48,24 +48,18 @@ spec:
         value: "drone/mission-composites_01"
       - name: S3_IMAGERY_FOLDER
         value: "drone/missions_03"
-      - name: PHOTOGRAMMETRY_ID
+      - name: PHOTOGRAMMETRY_SUBFOLDER
         value: "photogrammetry_01"
       # All per-dataset temp products and outputs are saved under:
       # TEMP_FOLDER/{{workflow.name}}/{{dataset-name}}/
       - name: TEMP_FOLDER
         value: "/data/argo-output/temp-dir"
-        # The leading path to where the images were located when photogrammetry was run. The overall
-        # path to the images is expected to be the following:
-        # "{{PHOTOGRAMMETRY_IMAGERY_FOLDER}}/{{dataset-name}}/photogrammetry/downloaded-raw-imagery"
-        # TODO, this would not be sufficient if photogrammetry was run multiple times with differnt
-        # argo run IDs
-      - name: PHOTOGRAMMETRY_IMAGERY_FOLDER
+      # Note: the mesh CRS and the folder the images were in when photogrammetry was run are not
+      # parameters. Both are parsed per dataset from the photogrammetry log file.
       - name: SPECIES_MODEL_PATH
       - name: SPECIES_CONFIG_PATH
       - name: LD_MODEL_PATH
       - name: LD_CONFIG_PATH
-      - name: MESH_CRS
-        value: 26910
       - name: CHIP_SIZE
         value: 4000
       - name: CHIP_STRIDE
@@ -80,9 +74,7 @@ spec:
         value: "main"
       - name: CV_UTILS_IMAGE_TAG
         value: "main"
-      - name: S3_PHOTOGRAMMETRY_SUBFOLDER
-        value: "photogrammetry_01"
-      - name: S3_DETECTED_TREES_SUBFOLDER
+      - name: DETECTED_TREES_SUBFOLDER
         value: "detected-trees_0001"
 
   # Defining where to read raw drone imagery data and write out imagery products to `/ofo-share`
@@ -102,16 +94,21 @@ spec:
             arguments:
               parameters:
                 - name: dataset-name
-                  value: "{{item}}"
+                  value: "{{item.dataset-name}}"
+                - name: imagery-zip-urls
+                  value: "{{item.imagery-zip-urls}}"
             # Continue processing remaining datasets even if one fails
             withParam: "{{steps.determine-datasets.outputs.result}}"
 
     - name: process-dataset-workflow
       inputs:
         parameters:
-          # The dataset name represents the composite of two individual mission IDs, represented as
-          # two six-digit strings separated by an underscore (e.g. 000001_000002).
+          # The dataset name is either a single mission ID (e.g. 000001) or the composite of two
+          # mission IDs separated by an underscore (e.g. 000001_000002), as it appears on S3.
           - name: dataset-name
+          # JSON list of the S3 paths of the zipped imagery of each constituent mission, built in
+          # determine-datasets.
+          - name: imagery-zip-urls
       dag:
         # failFast=false ensures other datasets continue if this one fails
         failFast: false
@@ -132,11 +129,8 @@ spec:
             template: download-imagery
             arguments:
               parameters:
-                # The imagery from each constituent dataset is stored in a zip file with the structure
-                # {s3 bucket}/{s3 imagery folder}/{mission_ID}/images/{mission_ID}_images.zip
-                # This list contains the paths to the two consitituent image zip folders.
                 - name: imagery-zip-downloads
-                  value: "[\"{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_IMAGERY_FOLDER}}/{{=inputs.parameters['dataset-name'][0:6]}}/images/{{=inputs.parameters['dataset-name'][0:6]}}_images.zip\",\"{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_IMAGERY_FOLDER}}/{{=inputs.parameters['dataset-name'][-6:]}}/images/{{=inputs.parameters['dataset-name'][-6:]}}_images.zip\"]"
+                  value: "{{inputs.parameters.imagery-zip-urls}}"
                 - name: project-name
                   value: "{{inputs.parameters.dataset-name}}"
           - name: detect-trees
@@ -168,9 +162,9 @@ spec:
                  - name: trees-file
                    value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}/detected-tree-crowns.gpkg"
                  - name: mesh-crs
-                   value: "{{workflow.parameters.MESH_CRS}}"
+                   value: '{{=jsonpath(tasks["download-input-data"].outputs.parameters["constants"], "$.mesh_crs")}}'
                  - name: original-image-folder
-                   value: "{{workflow.parameters.PHOTOGRAMMETRY_IMAGERY_FOLDER}}/{{inputs.parameters.dataset-name}}/photogrammetry/downloaded-raw-imagery"
+                   value: '{{=jsonpath(tasks["download-input-data"].outputs.parameters["constants"], "$.original_photogrammetry_imagery_download_root")}}'
                  - name: render-savefolder
                    value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}/renders"
           - name: chip-images
@@ -252,10 +246,16 @@ spec:
                 - name: dataset-name
                   value: "{{inputs.parameters.dataset-name}}"
 ## Definitions of individual steps (templates)
-    # Download mission composite photogrammetry products from S3 to the shared volume.
-    # Returns a JSON dict of local file paths via outputs.parameters.local-files.
-    # Keys: camera, chm, dtm, mesh. Fails if any expected file is missing.
-    # S3 source path: <s3-bucket>/drone/mission-composites_01/<mission-id>/full/<mission-id>
+    # Download mission composite photogrammetry products (cameras, CHM, DTM, mesh, log) from S3 to
+    # the shared volume.
+    # S3 source path: <s3-bucket>/<s3-data-folder>/<mission-id>/<PHOTOGRAMMETRY_SUBFOLDER>/full/
+    # The mesh CRS is parsed from the "project_crs:" line of the log file, and the raw-imagery
+    # download root is parsed from the first camera label in the cameras file, so neither needs to
+    # be supplied by the user.
+    # Returns a JSON dict of local file paths via outputs.parameters.local-files. Keys: camera,
+    # chm, dtm, mesh. Also returns a JSON dict of constants via outputs.parameters.constants. Keys:
+    # mesh_crs, original_photogrammetry_imagery_download_root.
+    # Fails if any expected file is missing or either value can't be parsed.
     - name: download-input-data
       inputs:
         parameters:
@@ -271,6 +271,9 @@ spec:
           - name: local-files
             valueFrom:
               path: /tmp/file-paths.json
+          - name: constants
+            valueFrom:
+              path: /tmp/constants.json
       container:
         image: rclone/rclone:sha-7a53f24
         volumeMounts:
@@ -282,8 +285,8 @@ spec:
             set -euo pipefail
             MISSION_ID="{{inputs.parameters.mission-id}}"
             LOCAL_DIR="{{inputs.parameters.local-dir}}"
-            S3_SRC="s3:{{inputs.parameters.s3-bucket}}/{{inputs.parameters.s3-data-folder}}/${MISSION_ID}/{{workflow.parameters.PHOTOGRAMMETRY_ID}}/full/"
-            INCLUDES="--include ${MISSION_ID}_cameras.xml --include ${MISSION_ID}_chm-mesh.tif --include ${MISSION_ID}_dtm-ptcloud.tif --include ${MISSION_ID}_mesh.ply"
+            S3_SRC="s3:{{inputs.parameters.s3-bucket}}/{{inputs.parameters.s3-data-folder}}/${MISSION_ID}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/full/"
+            INCLUDES="--include ${MISSION_ID}_cameras.xml --include ${MISSION_ID}_chm-mesh.tif --include ${MISSION_ID}_dtm-ptcloud.tif --include ${MISSION_ID}_mesh.ply --include ${MISSION_ID}_log.txt"
 
             mkdir -p "$LOCAL_DIR"
 
@@ -296,15 +299,51 @@ spec:
             CHM_FILE="${LOCAL_DIR}/${MISSION_ID}_chm-mesh.tif"
             DTM_FILE="${LOCAL_DIR}/${MISSION_ID}_dtm-ptcloud.tif"
             MESH_FILE="${LOCAL_DIR}/${MISSION_ID}_mesh.ply"
+            LOG_FILE="${LOCAL_DIR}/${MISSION_ID}_log.txt"
 
             # Verify all expected files were downloaded
-            for f in "$CAMERA_FILE" "$CHM_FILE" "$DTM_FILE" "$MESH_FILE"; do
+            for f in "$CAMERA_FILE" "$CHM_FILE" "$DTM_FILE" "$MESH_FILE" "$LOG_FILE"; do
               if [ ! -f "$f" ]; then
                 echo "[download] ERROR: Expected file not found: $f"
                 exit 1
               fi
             done
-            echo "[download] All 4 expected files verified."
+            echo "[download] All 5 expected files verified."
+
+            # --- Mesh CRS (parsed from the photogrammetry log) ---
+            # The log's configuration section records e.g. "  project_crs: EPSG::32610". The mesh
+            # is assumed to be exported in this project CRS.
+            MESH_CRS=$(grep "project_crs:" "$LOG_FILE" | head -n1 | sed -n 's/.*EPSG::\([0-9][0-9]*\).*/\1/p' || true)
+            if [ -z "$MESH_CRS" ]; then
+              echo "[download] ERROR: Could not parse an EPSG code from project_crs in log file: $LOG_FILE"
+              exit 1
+            fi
+            echo "[download] Parsed mesh CRS: $MESH_CRS"
+
+            # --- Folder where the images were located when photogrammetry was run ---
+            # The cameras file references each image by the absolute path it had during the
+            # photogrammetry run, stored as the camera's label, e.g.
+            # <camera id="0" ... label="{root}/{dataset}/photogrammetry/downloaded-raw-imagery/...">.
+            # Take the first camera's label and keep the portion up to and including
+            # "downloaded-raw-imagery". This is read from the cameras file rather than the log's
+            # "photo_path" list because runs resumed from a saved project have no photo_path, and
+            # their images keep the paths from the run that first added them.
+            FIRST_PHOTO_PATH=$(grep -m1 '<camera ' "$CAMERA_FILE" | sed -n 's/.*label="\([^"]*\)".*/\1/p' || true)
+            if [ -z "$FIRST_PHOTO_PATH" ]; then
+              echo "[download] ERROR: Could not parse a camera label from cameras file: $CAMERA_FILE"
+              exit 1
+            fi
+            PHOTOGRAMMETRY_DOWNLOAD_ROOT="${FIRST_PHOTO_PATH%%downloaded-raw-imagery/*}downloaded-raw-imagery"
+            if [ "$PHOTOGRAMMETRY_DOWNLOAD_ROOT" = "$FIRST_PHOTO_PATH" ]; then
+              echo "[download] ERROR: 'downloaded-raw-imagery' not found in first camera label: $FIRST_PHOTO_PATH"
+              exit 1
+            fi
+            echo "[download] Parsed photogrammetry download root: $PHOTOGRAMMETRY_DOWNLOAD_ROOT"
+
+            printf '{"mesh_crs": "%s", "original_photogrammetry_imagery_download_root": "%s"}' \
+              "$MESH_CRS" "$PHOTOGRAMMETRY_DOWNLOAD_ROOT" \
+              > /tmp/constants.json
+            echo "[download] Parsed parameters written to /tmp/constants.json"
 
             # Build JSON dict of downloaded file paths
             printf '{"camera":"%s","chm":"%s","dtm":"%s","mesh":"%s"}' \
@@ -388,7 +427,11 @@ spec:
             cpu: "2"
             memory: "2Gi"
 
-    # Parse the newline-separated datasets file into a JSON array of dataset names
+    # Parse the newline-separated datasets file into a JSON array of
+    # {dataset-name, imagery-zip-urls} objects. The dataset name is split on "_" into its
+    # constituent mission IDs (one for a single mission, two for a composite), and the imagery of
+    # each is expected at
+    # {S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{mission_ID}/images/{mission_ID}_images.zip
     - name: determine-datasets
       script:
         image: python:3.9
@@ -398,8 +441,21 @@ spec:
         command: ["python3"]
         source: |
           import json, sys
+
+          datasets = []
           with open("{{workflow.parameters.DATASETS_FILE}}", "r") as f:
-              datasets = [line.strip() for line in f if line.strip()]
+              for line in f:
+                  dataset_name = line.strip()
+                  if not dataset_name:
+                      continue
+                  mission_ids = dataset_name.split("_")
+                  datasets.append({
+                      "dataset-name": dataset_name,
+                      "imagery-zip-urls": [
+                          f"{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_IMAGERY_FOLDER}}/{mission_id}/images/{mission_id}_images.zip"
+                          for mission_id in mission_ids
+                      ],
+                  })
           json.dump(datasets, sys.stdout)
 
     - name: detect-trees
@@ -481,7 +537,7 @@ spec:
             "--texture-column-name", "unique_ID",
             "--ground-height-threshold", "2.0",
             "--original-image-folder", "{{inputs.parameters.original-image-folder}}",
-            "--n-cameras-per-chunk", "50"]
+            "--n-cameras-per-chunk", "100"]
     - name: chip-images
       inputs:
         parameters:
@@ -520,13 +576,11 @@ spec:
         volumeMounts:
           - name: data
             mountPath: /data
-        # Even though this step only needs 1 mig-1 slice, I found that sharing the GPU between
-        # multiple processes actually diminishes overall throughput.
         resources:
           requests:
-            nvidia.com/mig-1g.5gb: 7
+            nvidia.com/gpu: 1
           limits:
-            nvidia.com/mig-1g.5gb: 7
+            nvidia.com/gpu: 1
         command: ["python"]
         source: |
           import json
@@ -684,7 +738,7 @@ spec:
             set -euo pipefail
             DATASET_DIR="{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}"
             SRC="$DATASET_DIR/"
-            DST="s3:{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.S3_PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.S3_DETECTED_TREES_SUBFOLDER}}"
+            DST="s3:{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.DETECTED_TREES_SUBFOLDER}}"
 
             echo "[rclone] Uploading selected files from $SRC -> $DST"
             rclone copy "$SRC" "$DST" \
