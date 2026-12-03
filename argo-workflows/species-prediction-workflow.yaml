@@ -576,13 +576,11 @@ spec:
         volumeMounts:
           - name: data
             mountPath: /data
-        # Even though this step only needs 1 mig-1 slice, I found that sharing the GPU between
-        # multiple processes actually diminishes overall throughput.
         resources:
           requests:
-            nvidia.com/mig-1g.5gb: 7
+            nvidia.com/gpu: 1
           limits:
-            nvidia.com/mig-1g.5gb: 7
+            nvidia.com/gpu: 1
         command: ["python"]
         source: |
           import json
