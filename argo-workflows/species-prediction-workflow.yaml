@@ -537,7 +537,7 @@ spec:
             "--texture-column-name", "unique_ID",
             "--ground-height-threshold", "2.0",
             "--original-image-folder", "{{inputs.parameters.original-image-folder}}",
-            "--n-cameras-per-chunk", "50"]
+            "--n-cameras-per-chunk", "100"]
     - name: chip-images
       inputs:
         parameters:
