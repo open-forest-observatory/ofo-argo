@@ -10,7 +10,7 @@ Each dataset listed in the datasets file is processed independently and in paral
   000001_000002
   001439_001440
   ```
-- **Classification models**: Two `MMPretrain` models, each consisting of a weights file and a matching config file on the mounted volume. The species model is set by `SPECIES_MODEL_PATH` and `SPECIES_CONFIG_PATH`, and the live/dead model by `LD_MODEL_PATH` and `LD_CONFIG_PATH`. The predicted values written to the outputs are the class names defined by each model. `<!-- TODO: current recommended model/config paths on /ofo-share, and the classes each predicts -->`
+- **Classification models**: Two `MMPretrain` models, each consisting of a weights file and a matching config file on the mounted volume. The species model is set by `SPECIES_MODEL_PATH` and `SPECIES_CONFIG_PATH`, and the live/dead model by `LD_MODEL_PATH` and `LD_CONFIG_PATH`. The predicted values written to the outputs are the class names defined by each model.
 
 ### Per-dataset inputs
 - **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
@@ -84,14 +84,19 @@ Trees that were not visible in any image have empty values in these columns. The
 - **`CV_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the cv-utils Docker image, used to chip the images.
 
 ## Running the workflow
-`<!-- TODO: replace the placeholder values below with a tested command -->`
+
 ```
 argo submit -n argo argo-workflows/species-prediction-workflow.yaml \
-  -p DATASETS_FILE="<path to datasets file>" \
-  -p SPECIES_MODEL_PATH="<path to species model .pth>" \
-  -p SPECIES_CONFIG_PATH="<path to species model config .py>" \
-  -p LD_MODEL_PATH="<path to live/dead model .pth>" \
-  -p LD_CONFIG_PATH="<path to live/dead model config .py>"
+  -p DATASETS_FILE="/data/argo-input/derek-species-20261201/datasets-to-process.txt" \
+  -p SPECIES_MODEL_PATH="/data/argo-input/derek-species-20261201/models-and-configs/baseline_composite_species_prediction_8_classes_model.pth" \
+  -p SPECIES_CONFIG_PATH="/data/argo-input/derek-species-20261201/models-and-configs/baseline_species_prediction_8_classes_config.py" \
+  -p LD_MODEL_PATH="/data/argo-input/derek-species-20261201/models-and-configs/dead_live_classifier_model.pth" \
+  -p LD_CONFIG_PATH="/data/argo-input/derek-species-20261201/models-and-configs/dead_live_classifier_config.py" \
+  -p S3_BUCKET_PUBLIC="ofo-public" \
+  -p S3_IMAGERY_FOLDER="drone/missions_03" \
+  -p S3_DATA_FOLDER="drone/mission-composites_01" \
+  -p PHOTOGRAMMETRY_SUBFOLDER="photogrammetry_01" \
+  -p DETECTED_TREES_SUBFOLDER="detected-trees_0002"
 ```
 
 # Registring Field Trees to Drone Products
