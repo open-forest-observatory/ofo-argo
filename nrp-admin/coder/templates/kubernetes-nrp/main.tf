@@ -1,15 +1,19 @@
 # Coder workspace template for NRP, adapted from
 # https://github.com/coder/coder/tree/main/examples/templates/kubernetes
 # NRP-specific changes: requests == limits (20% rule), rook-ceph-block home PVC,
-# preferred US-West node affinity (same region as the storage), path-based code-server.
+# preferred US-West node affinity (same region as the storage), path-based code-server,
+# optional single-GPU toggle, optional OFO image (images/workspace) with desktop + JupyterLab apps.
 
 terraform {
   required_providers {
+    # Pinned to the versions resolved at first push (no .terraform.lock.hcl is committed).
     coder = {
-      source = "coder/coder"
+      source  = "coder/coder"
+      version = "~> 2.20.0"
     }
     kubernetes = {
-      source = "hashicorp/kubernetes"
+      source  = "hashicorp/kubernetes"
+      version = "~> 3.6.0"
     }
   }
 }
@@ -90,7 +94,42 @@ data "coder_parameter" "home_disk_size" {
   }
 }
 
+data "coder_parameter" "gpu" {
+  name         = "gpu"
+  display_name = "Attach a GPU"
+  description  = "Adds one NVIDIA GPU. NRP flags GPUs under ~40% utilization, so stop the workspace (or turn this off) when not actively using it."
+  type         = "bool"
+  default      = "false"
+  mutable      = true
+}
+
+data "coder_parameter" "image" {
+  name         = "image"
+  display_name = "Image"
+  description  = "Container image. Switching keeps your home directory."
+  type         = "string"
+  default      = "codercom/enterprise-base:ubuntu"
+  mutable      = true
+  option {
+    name  = "Ubuntu (terminal + code-server)"
+    value = "codercom/enterprise-base:ubuntu"
+  }
+  option {
+    # Built from nrp-admin/coder/images/workspace by GitHub Actions.
+    name  = "OFO workspace: Ubuntu 26.04, desktop, Python/Jupyter, R (r2u), Metashape"
+    value = "ghcr.io/open-forest-observatory/coder-workspace:latest"
+  }
+}
+
 locals {
+  is_ofo_image = startswith(data.coder_parameter.image.value, "ghcr.io/open-forest-observatory/coder-workspace")
+
+  # Path at which Coder serves this workspace's path-based apps (agent name is "main").
+  app_path_prefix = "/@${data.coder_workspace_owner.me.name}/${data.coder_workspace.me.name}.main/apps"
+
+  # Extended resources (GPUs) must have requests == limits.
+  gpu_resources = data.coder_parameter.gpu.value == "true" ? { "nvidia.com/gpu" = "1" } : {}
+
   labels = {
     "app.kubernetes.io/name"     = "coder-workspace"
     "app.kubernetes.io/instance" = "coder-workspace-${data.coder_workspace.me.id}"
@@ -111,6 +150,21 @@ resource "coder_agent" "main" {
     if [ ! -f ~/.init_done ]; then
       cp -rT /etc/skel ~
       touch ~/.init_done
+    fi
+    # Metashape GUI license: point it at the floating license server given in AGISOFT_FLS (host:port).
+    if [ -d /opt/metashape-pro ] && [ -n "$${AGISOFT_FLS:-}" ]; then
+      printf '[license_server]\nhost = %s\nport = %s\n' "$${AGISOFT_FLS%:*}" "$${AGISOFT_FLS##*:}" \
+        > /opt/metashape-pro/server.lic
+    fi
+    # OFO image only: start the desktop (Xtigervnc + Xfce + noVNC on :6081) and JupyterLab (:8888).
+    if [ -f /etc/coder-desktop/supervisord.conf ]; then
+      supervisord -c /etc/coder-desktop/supervisord.conf
+    fi
+    if command -v jupyter-lab >/dev/null 2>&1; then
+      nohup jupyter-lab --no-browser --ServerApp.ip=127.0.0.1 --ServerApp.port=8888 \
+        --ServerApp.token='' --ServerApp.password='' --ServerApp.allow_remote_access=True \
+        --ServerApp.base_url='${local.app_path_prefix}/jupyter/' \
+        --ServerApp.root_dir="$HOME" >/tmp/jupyter.log 2>&1 &
     fi
   EOT
 
@@ -140,10 +194,44 @@ resource "coder_agent" "main" {
 module "code-server" {
   count     = data.coder_workspace.me.start_count
   source    = "registry.coder.com/coder/code-server/coder"
-  version   = "~> 1.0"
+  version   = "~> 1.6.0"
   agent_id  = coder_agent.main.id
   subdomain = false # no wildcard access URL on NRP; serve from a path
   order     = 1
+}
+
+resource "coder_app" "novnc" {
+  count        = local.is_ofo_image ? data.coder_workspace.me.start_count : 0
+  agent_id     = coder_agent.main.id
+  slug         = "vnc"
+  display_name = "Desktop"
+  icon         = "/icon/novnc.svg"
+  url          = "http://localhost:6081" # image's index.html redirects to noVNC with the right ws path
+  subdomain    = false                   # path-based, works without a wildcard access URL
+  share        = "owner"
+  order        = 2
+  healthcheck {
+    url       = "http://localhost:6081/vnc.html"
+    interval  = 5
+    threshold = 15
+  }
+}
+
+resource "coder_app" "jupyter" {
+  count        = local.is_ofo_image ? data.coder_workspace.me.start_count : 0
+  agent_id     = coder_agent.main.id
+  slug         = "jupyter"
+  display_name = "JupyterLab"
+  icon         = "/icon/jupyter.svg"
+  url          = "http://localhost:8888${local.app_path_prefix}/jupyter/"
+  subdomain    = false
+  share        = "owner"
+  order        = 3
+  healthcheck {
+    url       = "http://localhost:8888${local.app_path_prefix}/jupyter/api"
+    interval  = 5
+    threshold = 15
+  }
 }
 
 resource "kubernetes_persistent_volume_claim_v1" "home" {
@@ -203,7 +291,8 @@ resource "kubernetes_deployment_v1" "main" {
 
         container {
           name              = "dev"
-          image             = "codercom/enterprise-base:ubuntu"
+          image             = data.coder_parameter.image.value
+          # Always re-checks the tag's digest; unchanged layers are reused from the node's cache.
           image_pull_policy = "Always"
           command           = ["sh", "-c", coder_agent.main.init_script]
           security_context {
@@ -213,20 +302,37 @@ resource "kubernetes_deployment_v1" "main" {
             name  = "CODER_AGENT_TOKEN"
             value = coder_agent.main.token
           }
+          # Metashape floating license server, same secret the Argo workflows use (optional).
+          env {
+            name = "AGISOFT_FLS"
+            value_from {
+              secret_key_ref {
+                name     = "agisoft-license"
+                key      = "license_server"
+                optional = true
+              }
+            }
+          }
           # NRP: limits must be within 20% of requests -> keep them equal.
           resources {
-            requests = {
+            requests = merge({
               cpu    = data.coder_parameter.cpu.value
               memory = "${data.coder_parameter.memory.value}Gi"
-            }
-            limits = {
+            }, local.gpu_resources)
+            limits = merge({
               cpu    = data.coder_parameter.cpu.value
               memory = "${data.coder_parameter.memory.value}Gi"
-            }
+            }, local.gpu_resources)
           }
           volume_mount {
             mount_path = "/home/coder"
             name       = "home"
+          }
+          # Larger /dev/shm (default is 64 MiB) for PyTorch data loaders, browsers, etc.
+          # Memory-backed: usage counts toward the workspace's memory limit.
+          volume_mount {
+            mount_path = "/dev/shm"
+            name       = "dshm"
           }
         }
 
@@ -234,6 +340,13 @@ resource "kubernetes_deployment_v1" "main" {
           name = "home"
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim_v1.home.metadata[0].name
+          }
+        }
+
+        volume {
+          name = "dshm"
+          empty_dir {
+            medium = "Memory"
           }
         }
 

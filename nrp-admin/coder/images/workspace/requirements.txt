@@ -1,0 +1,12 @@
+# Python packages in the workspace image's /opt/venv (Python 3.12).
+jupyterlab
+ipykernel
+numpy
+pandas
+scipy
+matplotlib
+geopandas
+rasterio
+shapely
+pyproj
+pyyaml

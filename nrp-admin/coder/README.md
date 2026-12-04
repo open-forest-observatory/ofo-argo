@@ -15,6 +15,8 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
 | `templates/kubernetes-nrp/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
+| `images/workspace/` | OFO workspace image: Ubuntu 26.04, Xfce/noVNC desktop, Python + JupyterLab, R (r2u), Metashape Pro |
+| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds that image to `ghcr.io/open-forest-observatory/coder-workspace` |
 
 ## Design decisions
 
@@ -28,6 +30,15 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 - **No wildcard access URL:** `*.focal-coder.nrp-nautilus.io` is not covered by NRP's certificate, and a wildcard
   Ingress needs a Gatekeeper exception. Workspace apps such as code-server are served from a path on the main URL instead.
 - **Auth:** Coder's built-in username/password login for now. See [Adding GitHub login later](#adding-github-login-later).
+- **GPU toggle:** the workspace template can attach one `nvidia.com/gpu`. NRP's policy says Deployments can't
+  request GPUs, and workspaces are Deployments. NRP support (granting the lifetime exception, Dec 2026) indicated GPU
+  workspaces were fine, though they may have assumed workspaces aren't Deployments. Tested 2026-12-04: the GPU workspace scheduled and `nvidia-smi` works.
+  If NRP objects later,
+  switch GPU workspaces to bare pods (`kubernetes_pod_v1`), which need an exception to NRP's 6-hour pod limit.
+- **NRP usage attribution:** NRP's webhook stamps `nrp.ai/username` on objects with the creator's identity. All
+  workspace Deployments and pods are created by Coder, so they're stamped `system:serviceaccount:ucdavis-focal:coder`,
+  not the Coder user who owns them. NRP's "max 4 policy-violating pods per user" rule therefore effectively applies
+  to the whole team's workspaces together. Keep idle workspaces small, with the GPU off, or stopped.
 - **NRP resource policy:** limits must be within 20% of requests, so every pod here sets requests equal to limits.
   Pods at or below 1 CPU / 2 GB are exempt from the usage-ratio rules, so the server and DB are sized to fit.
   Workspace Deployments are deleted when a workspace stops (the home PVC is kept), and autostop keeps idle ones from
@@ -64,6 +75,8 @@ kubectl api-resources --api-group=postgresql.cnpg.io
 ```
 
 ### 2. Request the long-running-service exception from NRP
+
+*Status: granted for `ucdavis-focal` by NRP support on 2026-12-04.*
 
 NRP deletes Deployments after 2 weeks (after 3 warning notices) unless the namespace is on the exception list.
 Ask NRP support (contact options at [nrp.ai](https://nrp.ai/documentation/)) to add `ucdavis-focal`.
@@ -137,11 +150,56 @@ kubectl get deploy,pvc,pods -n $NS -l app.kubernetes.io/part-of=coder
 ```
 
 Open code-server from the workspace page, and test SSH with `coder config-ssh` then `ssh coder.<workspace>`.
-Stop the workspace and confirm its Deployment is gone while the `-home` PVC remains.
+Stop the workspace and re-run the `kubectl get` above. The `coder-<workspace-id>` Deployment and pod should be gone,
+while `coder-<workspace-id>-home` PVC remains `Bound`. The `coder` Deployment and pod listed there are the Coder server,
+which shares the label.
+
+To confirm a workspace's resource limits from inside it, run
+`cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpuset.cpus.effective; nproc`. Memory should equal the chosen GB in bytes.
+CPU is enforced as dedicated cores (a cpuset, e.g. `4-5` and `nproc` = 2) because pods have Guaranteed QoS with whole
+CPUs. So `cpu.max` reading `max` is expected. `htop` and `free` show the whole node, not the workspace's share.
 
 ### 8. Add users
 
 Admin → Users → Create user (password login). Users can then run `coder login` and create workspaces.
+
+### 9. OFO workspace image (optional template image)
+
+The template's **Image** parameter offers the stock Coder image or the OFO image built from `images/workspace/`.
+The OFO image has:
+
+- an Xfce desktop: TigerVNC on localhost, served through noVNC as the **Desktop** app;
+- **JupyterLab**;
+- Python 3.12 in `/opt/venv`, managed by uv, with packages from `requirements.txt`;
+- R with r2u, so `install.packages()` installs Ubuntu binaries, with the packages in `r-packages.txt` preinstalled;
+- QGIS desktop with the GRASS plugin;
+- Metashape Pro, both the GUI (`metashape`, also in the desktop menu) and the Python module;
+- rclone and exiftool.
+
+Tool choices follow the Jetstream2 dev VMs
+([ofo-ansible](https://github.com/open-forest-observatory/ofo-ansible)), minus conda, RStudio Server, iRODS and Sublime.
+
+Both apps are path-based, so they need no wildcard URL.
+
+1. Push changes under `images/workspace/` to GitHub. The workflow builds and pushes `:latest` (on main), a
+   `:<branch>` tag and a `:sha-<commit>` tag. You can also run it by hand from the Actions tab (workflow_dispatch).
+2. After the first build, make the package public (GitHub → open-forest-observatory → Packages →
+   coder-workspace → Package settings → Change visibility). NRP pulls it anonymously.
+3. Metashape license: workspaces read `AGISOFT_FLS` from the `agisoft-license` secret, the same one the Argo
+   workflows use. Create it in this namespace:
+
+```bash
+kubectl create secret generic agisoft-license -n $NS --from-literal=license_server=<host:port>
+```
+
+   The value is `host:port` (port 5842). The Python module reads `AGISOFT_FLS`, and the startup script writes the
+   GUI's `/opt/metashape-pro/server.lic` from it. The license server must be reachable from NRP. Metashape 2.x needs
+   Agisoft's newer license server, not RLM.
+4. Re-push the template (step 6). Pick the OFO image when creating a workspace, or switch an existing one in its
+   Settings → Parameters. The home directory is kept.
+
+To change versions, edit `METASHAPE_VERSION` (keep it in line with the automate-metashape image and the license),
+the Python version, or `requirements.txt` in `images/workspace/`.
 
 ## Operations
 
