@@ -1,0 +1,53 @@
+# Helm values for the Coder server (chart coder-v2/coder; version pinned in README.md).
+# Chart defaults: https://github.com/coder/coder/blob/main/helm/coder/values.yaml
+coder:
+  env:
+    - name: CODER_PG_CONNECTION_URL
+      valueFrom:
+        secretKeyRef:
+          name: coder-db-app   # created by CloudNativePG (postgres/coder-db.yaml)
+          key: uri
+    - name: CODER_ACCESS_URL
+      value: "https://focal-coder.nrp-nautilus.io"
+    # Built-in username/password login only for now (see README "Adding GitHub login later").
+    - name: CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE
+      value: "false"
+
+  # NRP policy: limits within 20% of requests; <=1 CPU / <=2GB pods are exempt from usage-ratio rules.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
+  # Prefer US West, near the database (replaces the chart's default affinity).
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - key: topology.kubernetes.io/region
+                operator: In
+                values: ["us-west"]
+
+  service:
+    type: ClusterIP   # exposed via NRP's HAProxy ingress, not a LoadBalancer
+
+  ingress:
+    enable: true
+    className: haproxy
+    host: focal-coder.nrp-nautilus.io
+    tls:
+      enable: true
+      # Intentionally a secret that does NOT exist (same approach as NRP's Coder guide):
+      # HAProxy then serves the platform's *.nrp-nautilus.io certificate.
+      secretName: ssl-key
+
+  # Default chart behavior (kept explicit): ServiceAccount `coder` gets a Role in this
+  # namespace to manage pods, PVCs and deployments, which the workspace template needs.
+  serviceAccount:
+    workspacePerms: true
+    enableDeployments: true

@@ -1,0 +1,40 @@
+# CloudNativePG Postgres cluster backing the Coder server.
+# The operator auto-generates a password and writes secret `coder-db-app`,
+# whose `uri` key is consumed directly by helm/values.yaml (no manual secret).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: coder-db
+  namespace: ucdavis-focal
+spec:
+  # 2 instances = primary + streaming replica on different nodes; CNPG fails over automatically
+  # if a node goes NotReady (which happens on NRP).
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  affinity:
+    # CNPG's default pod anti-affinity ("preferred", per hostname) spreads the instances across nodes;
+    # with NRP's node count they practically always land on different nodes.
+    # Prefer the US West region, where rook-ceph-block storage lives.
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - key: topology.kubernetes.io/region
+                operator: In
+                values: ["us-west"]
+  bootstrap:
+    initdb:
+      database: coder
+      owner: coder
+  storage:
+    size: 10Gi
+    storageClass: rook-ceph-block   # Ceph RBD (US West); NRP recommends block storage for DBs
+  # NRP policy: limits within 20% of requests; pods at <=1 CPU / <=2GB are exempt from usage-ratio rules.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 500m
+      memory: 1Gi
