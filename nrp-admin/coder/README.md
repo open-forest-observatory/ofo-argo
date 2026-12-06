@@ -14,7 +14,7 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | --- | --- |
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
-| `templates/kubernetes-nrp/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
+| `templates/focal/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
 | `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.novnc` (Xfce/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
 | `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace` and `…/coder-workspace-selkies` |
 
@@ -132,18 +132,21 @@ coder login https://focal-coder.nrp-nautilus.io
 ### 6. Push the workspace template
 
 ```bash
-coder templates push kubernetes-nrp -d templates/kubernetes-nrp --variable namespace=$NS --yes
+coder templates push focal -d templates/focal --variable namespace=$NS --yes
 ```
 
 Stop idle workspaces automatically. This makes NRP's idle-resource rules much harder to break:
 
 ```bash
-coder templates edit kubernetes-nrp --default-ttl 8h --activity-bump 1h
+coder templates edit focal --display-name "FOCAL" --default-ttl 8h --activity-bump 1h
 ```
+
+The template was first pushed as `kubernetes-nrp` and renamed in place, which keeps existing workspaces attached:
+`coder templates edit kubernetes-nrp --name focal`.
 
 ### 7. Test
 
-Create a workspace from the template in the UI (Templates → kubernetes-nrp → Create workspace), then:
+Create a workspace from the template in the UI (Templates → FOCAL → Create workspace), then:
 
 ```bash
 kubectl get deploy,pvc,pods -n $NS -l app.kubernetes.io/part-of=coder
@@ -228,7 +231,7 @@ helm upgrade coder coder-v2/coder -n $NS -f helm/values.yaml --version <new-vers
 
 Update the pinned version in step 4 when you do.
 
-**Update the template:** edit `templates/kubernetes-nrp/main.tf`, then re-run the push command from step 6.
+**Update the template:** edit `templates/focal/main.tf`, then re-run the push command from step 6.
 Running workspaces pick up the new version when they are next started or updated.
 
 **Back up the DB (ad hoc):**

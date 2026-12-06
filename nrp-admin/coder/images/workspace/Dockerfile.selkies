@@ -30,7 +30,7 @@ RUN mkdir -p /opt/bspm-sudo \
     && chmod 755 /opt/bspm-sudo/sudo \
     && echo 'Sys.setenv(PATH = paste("/opt/bspm-sudo", Sys.getenv("PATH"), sep = ":"))' >> /etc/R/Rprofile.site
 
-# Re-apply the base image's setuid/setgid bits in case package installs touched them (as upstream does).
-RUN if command -v selkies-privileged-files >/dev/null; then selkies-privileged-files restore; fi
+# No `selkies-privileged-files restore` here: upstream needs it because it installs under fakeroot,
+# which drops setuid bits, and its saved list isn't kept in the published image. We install as real root.
 
 USER 1000
