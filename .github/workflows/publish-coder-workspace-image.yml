@@ -19,8 +19,8 @@ jobs:
       matrix:
         include:
           # Xfce desktop via noVNC
-          - image: open-forest-observatory/coder-workspace
-            dockerfile: Dockerfile.novnc
+          - image: open-forest-observatory/coder-workspace-vnc
+            dockerfile: Dockerfile.vnc
           # Selkies KDE desktop
           - image: open-forest-observatory/coder-workspace-selkies
             dockerfile: Dockerfile.selkies

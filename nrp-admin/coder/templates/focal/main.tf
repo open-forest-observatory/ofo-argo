@@ -118,7 +118,7 @@ data "coder_parameter" "image" {
   option {
     # Built from nrp-admin/coder/images/workspace by GitHub Actions.
     name  = "OFO workspace, Xfce desktop (noVNC): Python/Jupyter, R (r2u), QGIS, Metashape"
-    value = "ghcr.io/open-forest-observatory/coder-workspace"
+    value = "ghcr.io/open-forest-observatory/coder-workspace-vnc"
   }
   option {
     # Same tools, on Selkies' KDE Plasma desktop image (smoother; uses the GPU if one is attached).
@@ -141,9 +141,9 @@ data "coder_parameter" "image_tag" {
 }
 
 locals {
-  is_novnc_image   = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace"
+  is_vnc_image     = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-vnc"
   is_selkies_image = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-selkies"
-  is_ofo_image     = local.is_novnc_image || local.is_selkies_image
+  is_ofo_image     = local.is_vnc_image || local.is_selkies_image
   image            = local.is_ofo_image ? "${data.coder_parameter.image.value}:${data.coder_parameter.image_tag.value}" : data.coder_parameter.image.value
 
   # UID 1000 is `ubuntu` in both OFO images and `coder` in the stock Coder image.
@@ -230,7 +230,7 @@ module "code-server" {
 }
 
 resource "coder_app" "novnc" {
-  count        = local.is_novnc_image ? data.coder_workspace.me.start_count : 0
+  count        = local.is_vnc_image ? data.coder_workspace.me.start_count : 0
   agent_id     = coder_agent.main.id
   slug         = "vnc"
   display_name = "Desktop"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.novnc (Xfce/noVNC)
+# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.vnc (Xfce/noVNC)
 # and Dockerfile.selkies (Selkies KDE), so both images carry the same software. Run as real root.
 #
 # Tool choices follow the Jetstream2 dev VMs (github.com/open-forest-observatory/ofo-ansible), without
@@ -24,6 +24,10 @@ apt-get install -y --no-install-recommends \
   libgl1 libglu1-mesa libglib2.0-0 libgomp1 libcurl4 libfontconfig1 libdbus-1-3 \
   libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
   libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+# Work around GTK image loading failing on NRP nodes that report MemAvailable: 0 (see the .c file).
+gcc -O2 -shared -fPIC -o /usr/local/lib/glycin-rlimit-shim.so "$HERE/glycin-rlimit-shim.c" -ldl
+echo /usr/local/lib/glycin-rlimit-shim.so >> /etc/ld.so.preload
 
 # --- R + r2u (CRAN as Ubuntu binaries; install.packages() goes through bspm) ----------------------
 # Mirrors r2u's add_cranapt script.

@@ -15,8 +15,8 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
 | `templates/focal/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
-| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.novnc` (Xfce/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
-| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace` and `…/coder-workspace-selkies` |
+| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.vnc` (Xfce/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
+| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace-vnc` and `…/coder-workspace-selkies` |
 
 ## Design decisions
 
@@ -171,7 +171,7 @@ Admin → Users → Create user (password login). Users can then run `coder logi
 The template's **Image** parameter offers the stock Coder image or one of two OFO images built from
 `images/workspace/`. They differ only in the desktop:
 
-- **Xfce (noVNC)** (`Dockerfile.novnc`, image `coder-workspace`): Xfce with GNOME's Adwaita theme and Nautilus as the
+- **Xfce (noVNC)** (`Dockerfile.vnc`, image `coder-workspace-vnc`): Xfce with GNOME's Adwaita theme and Nautilus as the
   file manager. TigerVNC runs on localhost and is served through noVNC as the **Desktop** app. It's light and simple.
 - **KDE (Selkies)** (`Dockerfile.selkies`, image `coder-workspace-selkies`): built on Selkies' KDE Plasma image
   (`selkies-egl-desktop`). The desktop is streamed as video, so it's smoother, and it uses the GPU when one is
@@ -200,7 +200,7 @@ under a path. If its app loads but never connects, that's the likely reason, and
 1. Push changes under `images/workspace/` to GitHub. The workflow builds and pushes `:latest` (on main), a
    `:<branch>` tag and a `:sha-<commit>` tag. You can also run it by hand from the Actions tab (workflow_dispatch).
 2. After the first build, make each package public (GitHub → open-forest-observatory → Packages →
-   `coder-workspace` / `coder-workspace-selkies` → Package settings → Change visibility). NRP pulls them anonymously.
+   `coder-workspace-vnc` / `coder-workspace-selkies` → Package settings → Change visibility). NRP pulls them anonymously.
 3. Metashape license: workspaces read `AGISOFT_FLS` from the `agisoft-license` secret, the same one the Argo
    workflows use. Create it in this namespace:
 
