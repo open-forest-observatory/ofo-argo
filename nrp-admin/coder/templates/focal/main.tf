@@ -2,7 +2,7 @@
 # https://github.com/coder/coder/tree/main/examples/templates/kubernetes
 # NRP-specific changes: requests == limits (20% rule), rook-ceph-block home PVC,
 # preferred US-West node affinity (same region as the storage), path-based code-server,
-# optional single-GPU toggle, optional OFO images (images/workspace: Xfce/noVNC or Selkies KDE)
+# optional single-GPU toggle, optional OFO images (images/workspace: GNOME Flashback/noVNC or Selkies KDE)
 # with desktop + JupyterLab apps.
 
 terraform {
@@ -117,7 +117,7 @@ data "coder_parameter" "image" {
   }
   option {
     # Built from nrp-admin/coder/images/workspace by GitHub Actions.
-    name  = "OFO workspace, Xfce desktop (noVNC): Python/Jupyter, R (r2u), QGIS, Metashape"
+    name  = "OFO workspace, GNOME desktop (noVNC): Python/Jupyter, R (r2u), QGIS, Metashape"
     value = "ghcr.io/open-forest-observatory/coder-workspace-vnc"
   }
   option {
@@ -187,7 +187,7 @@ resource "coder_agent" "main" {
       printf '[license_server]\nhost = %s\nport = %s\n' "$${AGISOFT_FLS%:*}" "$${AGISOFT_FLS##*:}" \
         > /opt/metashape-pro/server.lic
     fi
-    # OFO noVNC image: start the desktop (Xtigervnc + Xfce + noVNC on :6081). The Selkies image's
+    # OFO noVNC image: start the desktop (Xtigervnc + GNOME Flashback + noVNC on :6081). The Selkies image's
     # desktop is started by the selkies module. OFO images: start JupyterLab (:8888).
     if [ -f /etc/coder-desktop/supervisord.conf ]; then
       supervisord -c /etc/coder-desktop/supervisord.conf

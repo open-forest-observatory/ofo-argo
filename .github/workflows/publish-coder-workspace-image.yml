@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Xfce desktop via noVNC
+          # GNOME Flashback desktop via noVNC
           - image: open-forest-observatory/coder-workspace-vnc
             dockerfile: Dockerfile.vnc
           # Selkies KDE desktop

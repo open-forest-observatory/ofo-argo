@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.vnc (Xfce/noVNC)
+# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.vnc (GNOME Flashback/noVNC)
 # and Dockerfile.selkies (Selkies KDE), so both images carry the same software. Run as real root.
 #
 # Tool choices follow the Jetstream2 dev VMs (github.com/open-forest-observatory/ofo-ansible), without

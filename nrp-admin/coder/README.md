@@ -15,7 +15,7 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
 | `templates/focal/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
-| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.vnc` (Xfce/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
+| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.vnc` (GNOME Flashback/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
 | `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace-vnc` and `…/coder-workspace-selkies` |
 
 ## Design decisions
@@ -171,15 +171,18 @@ Admin → Users → Create user (password login). Users can then run `coder logi
 The template's **Image** parameter offers the stock Coder image or one of two OFO images built from
 `images/workspace/`. They differ only in the desktop:
 
-- **Xfce (noVNC)** (`Dockerfile.vnc`, image `coder-workspace-vnc`): Xfce with GNOME's Adwaita theme and Nautilus as the
-  file manager. TigerVNC runs on localhost and is served through noVNC as the **Desktop** app. It's light and simple.
+- **GNOME (noVNC)** (`Dockerfile.vnc`, image `coder-workspace-vnc`): GNOME Flashback, the classic GNOME layout
+  (metacity window manager, gnome-panel, Nautilus, Adwaita). TigerVNC runs on localhost and is served through noVNC
+  as the **Desktop** app. GNOME 50's session manager needs systemd, which containers don't have, so supervisord
+  (`supervisord.conf`) starts the Flashback parts directly; screen lock and blanking are off
+  (`desktop/90-ofo-desktop.gschema.override`).
 - **KDE (Selkies)** (`Dockerfile.selkies`, image `coder-workspace-selkies`): built on Selkies' KDE Plasma image
   (`selkies-egl-desktop`). The desktop is streamed as video, so it's smoother, and it uses the GPU when one is
   attached (CPU/x264 otherwise). The template's `selkies` module starts it and adds the **Selkies** app. In this
   image `sudo` is a fakeroot alias and `sudo-root` is real root. R's package installs are routed to `sudo-root`.
 
 In both images the user is `ubuntu` (UID 1000), with home `/home/ubuntu`. Selkies' base image is built around that
-user, so the Xfce image uses it too. That keeps a workspace's home directory at the same path if it switches
+user, so the VNC image uses it too. That keeps a workspace's home directory at the same path if it switches
 between the two. The stock Coder image's user is `coder`, with home `/home/coder`.
 
 Both images install the same tools through `install-tools.sh`:

@@ -4,7 +4,7 @@
  * Why: on Ubuntu 26.04, GTK/gdk-pixbuf load every image (icons, SVGs) through glycin, which runs
  * each loader in a child process capped at ~80% of /proc/meminfo's MemAvailable (+ SwapFree).
  * Some NRP nodes report "MemAvailable: 0 kB" inside pods, so the cap is 0, the loader can't even
- * exec ("Argument list too long"), and GTK aborts. In the Xfce desktop this crash-loops the panel
+ * exec ("Argument list too long"), and GTK aborts. In the VNC desktop this crash-looped the Xfce panel we used before
  * and the screen stays black. Caps of at least MIN_AS pass through unchanged.
  */
 #define _GNU_SOURCE
