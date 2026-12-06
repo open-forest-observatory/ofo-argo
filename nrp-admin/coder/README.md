@@ -138,7 +138,7 @@ coder templates push focal -d templates/focal --variable namespace=$NS --yes
 Stop idle workspaces automatically. This makes NRP's idle-resource rules much harder to break:
 
 ```bash
-coder templates edit focal --display-name "FOCAL" --default-ttl 8h --activity-bump 1h
+coder templates edit focal --default-ttl 30h --activity-bump 3h
 ```
 
 The template was first pushed as `kubernetes-nrp` and renamed in place, which keeps existing workspaces attached:

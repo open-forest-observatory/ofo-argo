@@ -172,7 +172,10 @@ locals {
 resource "coder_agent" "main" {
   os   = "linux"
   arch = "amd64"
-  startup_script = <<-EOT
+  # Seconds before Coder flags the agent as "taking too long to connect" (default 120). First pulls of
+  # the OFO images on a node take ~3.5 min; this only affects the warning, not the workspace itself.
+  connection_timeout = 240
+  startup_script     = <<-EOT
     set -e
     # Seed a fresh home volume with the image's skeleton files on first start.
     if [ ! -f ~/.init_done ]; then
@@ -226,6 +229,7 @@ module "code-server" {
   version   = "~> 1.6.0"
   agent_id  = coder_agent.main.id
   subdomain = false # no wildcard access URL on NRP; serve from a path
+  open_in   = "tab"
   order     = 1
 }
 
@@ -238,6 +242,7 @@ resource "coder_app" "novnc" {
   url          = "http://localhost:6081" # image's index.html redirects to noVNC with the right ws path
   subdomain    = false                   # path-based, works without a wildcard access URL
   share        = "owner"
+  open_in      = "tab" # default is a separate "slim" popup window
   order        = 2
   healthcheck {
     url       = "http://localhost:6081/vnc.html"
@@ -267,6 +272,7 @@ resource "coder_app" "jupyter" {
   url          = "http://localhost:8888${local.app_path_prefix}/jupyter/"
   subdomain    = false
   share        = "owner"
+  open_in      = "tab"
   order        = 3
   healthcheck {
     url       = "http://localhost:8888${local.app_path_prefix}/jupyter/api"

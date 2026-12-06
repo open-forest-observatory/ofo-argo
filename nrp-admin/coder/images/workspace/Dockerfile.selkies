@@ -20,8 +20,17 @@ SHELL ["/bin/sh", "-c"]
 
 # --- Shared OFO toolset ----------------------------------------------------------------------------
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /uvx /usr/local/bin/
-COPY install-tools.sh requirements.txt r-packages.txt glycin-rlimit-shim.c /tmp/ofo-build/
-RUN bash /tmp/ofo-build/install-tools.sh && rm -rf /tmp/ofo-build
+# One RUN per step = one layer each (faster parallel pulls; see install-tools.sh). Lists are copied
+# just before the step that uses them, so editing one doesn't invalidate the layers above it.
+COPY install-tools.sh glycin-rlimit-shim.c /tmp/ofo-build/
+RUN bash /tmp/ofo-build/install-tools.sh base
+RUN bash /tmp/ofo-build/install-tools.sh r
+RUN bash /tmp/ofo-build/install-tools.sh qgis
+RUN bash /tmp/ofo-build/install-tools.sh metashape
+COPY r-packages.txt /tmp/ofo-build/
+RUN bash /tmp/ofo-build/install-tools.sh r-packages
+COPY requirements.txt /tmp/ofo-build/
+RUN bash /tmp/ofo-build/install-tools.sh python && rm -rf /tmp/ofo-build
 
 # In this image `sudo` is a fakeroot alias (packages it "installs" aren't really installed) and
 # `sudo-root` is real root. Make R's bspm, which shells out to `sudo apt-get`, use sudo-root.
