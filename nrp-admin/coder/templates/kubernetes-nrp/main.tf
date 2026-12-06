@@ -2,7 +2,8 @@
 # https://github.com/coder/coder/tree/main/examples/templates/kubernetes
 # NRP-specific changes: requests == limits (20% rule), rook-ceph-block home PVC,
 # preferred US-West node affinity (same region as the storage), path-based code-server,
-# optional single-GPU toggle, optional OFO image (images/workspace) with desktop + JupyterLab apps.
+# optional single-GPU toggle, optional OFO images (images/workspace: Xfce/noVNC or Selkies KDE)
+# with desktop + JupyterLab apps.
 
 terraform {
   required_providers {
@@ -116,13 +117,40 @@ data "coder_parameter" "image" {
   }
   option {
     # Built from nrp-admin/coder/images/workspace by GitHub Actions.
-    name  = "OFO workspace: Ubuntu 26.04, desktop, Python/Jupyter, R (r2u), Metashape"
-    value = "ghcr.io/open-forest-observatory/coder-workspace:latest"
+    name  = "OFO workspace, Xfce desktop (noVNC): Python/Jupyter, R (r2u), QGIS, Metashape"
+    value = "ghcr.io/open-forest-observatory/coder-workspace"
+  }
+  option {
+    # Same tools, on Selkies' KDE Plasma desktop image (smoother; uses the GPU if one is attached).
+    name  = "OFO workspace, KDE desktop (Selkies): Python/Jupyter, R (r2u), QGIS, Metashape"
+    value = "ghcr.io/open-forest-observatory/coder-workspace-selkies"
+  }
+}
+
+data "coder_parameter" "image_tag" {
+  name         = "image_tag"
+  display_name = "OFO image tag"
+  description  = "Only used with the OFO images. `latest` = built from main. For testing, enter a branch tag (e.g. `dy-nrp-coder`) or a commit tag (e.g. `sha-8c0ca20`)."
+  type         = "string"
+  default      = "latest"
+  mutable      = true
+  validation {
+    regex = "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+    error = "Not a valid image tag."
   }
 }
 
 locals {
-  is_ofo_image = startswith(data.coder_parameter.image.value, "ghcr.io/open-forest-observatory/coder-workspace")
+  is_novnc_image   = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace"
+  is_selkies_image = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-selkies"
+  is_ofo_image     = local.is_novnc_image || local.is_selkies_image
+  image            = local.is_ofo_image ? "${data.coder_parameter.image.value}:${data.coder_parameter.image_tag.value}" : data.coder_parameter.image.value
+
+  # UID 1000 is `ubuntu` in both OFO images and `coder` in the stock Coder image.
+  home_dir = local.is_ofo_image ? "/home/ubuntu" : "/home/coder"
+  # Selkies image: `sudo` is a fakeroot alias, `sudo-root` is real root. Hand the (new) home volume
+  # to the user before the agent starts, as NRP's Selkies template does.
+  container_command = local.is_selkies_image ? "sudo-root chown ubuntu:ubuntu /home/ubuntu; ${coder_agent.main.init_script}" : coder_agent.main.init_script
 
   # Path at which Coder serves this workspace's path-based apps (agent name is "main").
   app_path_prefix = "/@${data.coder_workspace_owner.me.name}/${data.coder_workspace.me.name}.main/apps"
@@ -156,7 +184,8 @@ resource "coder_agent" "main" {
       printf '[license_server]\nhost = %s\nport = %s\n' "$${AGISOFT_FLS%:*}" "$${AGISOFT_FLS##*:}" \
         > /opt/metashape-pro/server.lic
     fi
-    # OFO image only: start the desktop (Xtigervnc + Xfce + noVNC on :6081) and JupyterLab (:8888).
+    # OFO noVNC image: start the desktop (Xtigervnc + Xfce + noVNC on :6081). The Selkies image's
+    # desktop is started by the selkies module. OFO images: start JupyterLab (:8888).
     if [ -f /etc/coder-desktop/supervisord.conf ]; then
       supervisord -c /etc/coder-desktop/supervisord.conf
     fi
@@ -201,7 +230,7 @@ module "code-server" {
 }
 
 resource "coder_app" "novnc" {
-  count        = local.is_ofo_image ? data.coder_workspace.me.start_count : 0
+  count        = local.is_novnc_image ? data.coder_workspace.me.start_count : 0
   agent_id     = coder_agent.main.id
   slug         = "vnc"
   display_name = "Desktop"
@@ -215,6 +244,18 @@ resource "coder_app" "novnc" {
     interval  = 5
     threshold = 15
   }
+}
+
+# Selkies desktop app: the module starts `selkies session` (KDE) on :8080 and adds the app.
+# subdomain = false because we have no wildcard access URL; Selkies' support for being served under
+# a path prefix is undocumented, so if the app loads but doesn't connect, this is the likely cause.
+module "selkies" {
+  count               = local.is_selkies_image ? data.coder_workspace.me.start_count : 0
+  source              = "git::https://github.com/selkies-project/selkies.git//addons/coder?ref=main"
+  agent_id            = coder_agent.main.id
+  desktop_environment = "kde"
+  subdomain           = false
+  order               = 2
 }
 
 resource "coder_app" "jupyter" {
@@ -291,10 +332,10 @@ resource "kubernetes_deployment_v1" "main" {
 
         container {
           name              = "dev"
-          image             = data.coder_parameter.image.value
+          image             = local.image
           # Always re-checks the tag's digest; unchanged layers are reused from the node's cache.
           image_pull_policy = "Always"
-          command           = ["sh", "-c", coder_agent.main.init_script]
+          command           = ["sh", "-c", local.container_command]
           security_context {
             run_as_user = "1000"
           }
@@ -313,6 +354,15 @@ resource "kubernetes_deployment_v1" "main" {
               }
             }
           }
+          # Selkies image: NRP's TURN server, used if a session switches to the WebRTC transport.
+          env {
+            name  = "SELKIES_TURN_REST_URI"
+            value = "http://turn-rest.nrp-nautilus.io"
+          }
+          env {
+            name  = "SELKIES_TURN_PROTOCOL"
+            value = "tcp"
+          }
           # NRP: limits must be within 20% of requests -> keep them equal.
           resources {
             requests = merge({
@@ -325,7 +375,7 @@ resource "kubernetes_deployment_v1" "main" {
             }, local.gpu_resources)
           }
           volume_mount {
-            mount_path = "/home/coder"
+            mount_path = local.home_dir
             name       = "home"
           }
           # Larger /dev/shm (default is 64 MiB) for PyTorch data loaders, browsers, etc.

@@ -15,8 +15,8 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
 | `templates/kubernetes-nrp/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
-| `images/workspace/` | OFO workspace image: Ubuntu 26.04, Xfce/noVNC desktop, Python + JupyterLab, R (r2u), Metashape Pro |
-| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds that image to `ghcr.io/open-forest-observatory/coder-workspace` |
+| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.novnc` (Xfce/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
+| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace` and `…/coder-workspace-selkies` |
 
 ## Design decisions
 
@@ -163,12 +163,24 @@ CPUs. So `cpu.max` reading `max` is expected. `htop` and `free` show the whole n
 
 Admin → Users → Create user (password login). Users can then run `coder login` and create workspaces.
 
-### 9. OFO workspace image (optional template image)
+### 9. OFO workspace images (optional template images)
 
-The template's **Image** parameter offers the stock Coder image or the OFO image built from `images/workspace/`.
-The OFO image has:
+The template's **Image** parameter offers the stock Coder image or one of two OFO images built from
+`images/workspace/`. They differ only in the desktop:
 
-- an Xfce desktop: TigerVNC on localhost, served through noVNC as the **Desktop** app;
+- **Xfce (noVNC)** (`Dockerfile.novnc`, image `coder-workspace`): Xfce with GNOME's Adwaita theme and Nautilus as the
+  file manager. TigerVNC runs on localhost and is served through noVNC as the **Desktop** app. It's light and simple.
+- **KDE (Selkies)** (`Dockerfile.selkies`, image `coder-workspace-selkies`): built on Selkies' KDE Plasma image
+  (`selkies-egl-desktop`). The desktop is streamed as video, so it's smoother, and it uses the GPU when one is
+  attached (CPU/x264 otherwise). The template's `selkies` module starts it and adds the **Selkies** app. In this
+  image `sudo` is a fakeroot alias and `sudo-root` is real root. R's package installs are routed to `sudo-root`.
+
+In both images the user is `ubuntu` (UID 1000), with home `/home/ubuntu`. Selkies' base image is built around that
+user, so the Xfce image uses it too. That keeps a workspace's home directory at the same path if it switches
+between the two. The stock Coder image's user is `coder`, with home `/home/coder`.
+
+Both images install the same tools through `install-tools.sh`:
+
 - **JupyterLab**;
 - Python 3.12 in `/opt/venv`, managed by uv, with packages from `requirements.txt`;
 - R with r2u, so `install.packages()` installs Ubuntu binaries, with the packages in `r-packages.txt` preinstalled;
@@ -179,12 +191,13 @@ The OFO image has:
 Tool choices follow the Jetstream2 dev VMs
 ([ofo-ansible](https://github.com/open-forest-observatory/ofo-ansible)), minus conda, RStudio Server, iRODS and Sublime.
 
-Both apps are path-based, so they need no wildcard URL.
+All the apps are path-based, so they need no wildcard URL. Selkies doesn't document support for being served
+under a path. If its app loads but never connects, that's the likely reason, and it would need the wildcard access URL.
 
 1. Push changes under `images/workspace/` to GitHub. The workflow builds and pushes `:latest` (on main), a
    `:<branch>` tag and a `:sha-<commit>` tag. You can also run it by hand from the Actions tab (workflow_dispatch).
-2. After the first build, make the package public (GitHub → open-forest-observatory → Packages →
-   coder-workspace → Package settings → Change visibility). NRP pulls it anonymously.
+2. After the first build, make each package public (GitHub → open-forest-observatory → Packages →
+   `coder-workspace` / `coder-workspace-selkies` → Package settings → Change visibility). NRP pulls them anonymously.
 3. Metashape license: workspaces read `AGISOFT_FLS` from the `agisoft-license` secret, the same one the Argo
    workflows use. Create it in this namespace:
 
@@ -196,10 +209,13 @@ kubectl create secret generic agisoft-license -n $NS --from-literal=license_serv
    GUI's `/opt/metashape-pro/server.lic` from it. The license server must be reachable from NRP. Metashape 2.x needs
    Agisoft's newer license server, not RLM.
 4. Re-push the template (step 6). Pick the OFO image when creating a workspace, or switch an existing one in its
-   Settings → Parameters. The home directory is kept.
+   Settings → Parameters. The home directory is kept. The **OFO image tag** parameter defaults to `latest`, which
+   exists only after a build on main. To test a branch's image, enter its branch tag (e.g. `dy-nrp-coder`) or a
+   `sha-<commit>` tag.
 
-To change versions, edit `METASHAPE_VERSION` (keep it in line with the automate-metashape image and the license),
-the Python version, or `requirements.txt` in `images/workspace/`.
+To change versions, edit `METASHAPE_VERSION` in both Dockerfiles (keep it in line with the automate-metashape image
+and the license), the Python version in `install-tools.sh`, or `requirements.txt` / `r-packages.txt`. To pin the
+Selkies base, set `SELKIES_IMAGE` in `Dockerfile.selkies` to a dated tag (`26.04-YYYYMMDDHHMMSS`).
 
 ## Operations
 

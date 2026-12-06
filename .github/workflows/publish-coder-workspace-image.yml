@@ -1,4 +1,4 @@
-name: Publish coder-workspace image to Github Packages
+name: Publish coder-workspace images to Github Packages
 
 on:
   push:
@@ -9,12 +9,21 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: open-forest-observatory/coder-workspace
 
 jobs:
   build-and-push-image:
     if: github.repository == 'open-forest-observatory/ofo-argo'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Xfce desktop via noVNC
+          - image: open-forest-observatory/coder-workspace
+            dockerfile: Dockerfile.novnc
+          # Selkies KDE desktop
+          - image: open-forest-observatory/coder-workspace-selkies
+            dockerfile: Dockerfile.selkies
 
     permissions:
       contents: read
@@ -26,7 +35,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The image (desktop + R + Python geo stack + Metashape) is large; make room on the runner.
+      # These images (desktop + R + Python geo stack + QGIS + Metashape) are large; make room on the runner.
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
@@ -41,7 +50,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ matrix.image }}
           tags: |
             # Tag with branch name on branch pushes
             type=ref,event=branch
@@ -57,6 +66,7 @@ jobs:
         uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
         with:
           context: ./nrp-admin/coder/images/workspace
+          file: ./nrp-admin/coder/images/workspace/${{ matrix.dockerfile }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

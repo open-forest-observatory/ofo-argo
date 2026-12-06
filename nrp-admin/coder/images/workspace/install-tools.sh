@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.novnc (Xfce/noVNC)
+# and Dockerfile.selkies (Selkies KDE), so both images carry the same software. Run as real root.
+#
+# Tool choices follow the Jetstream2 dev VMs (github.com/open-forest-observatory/ofo-ansible), without
+# conda, RStudio Server, iRODS or Sublime: R with r2u binaries (+ r-packages.txt), QGIS desktop,
+# Python via uv (+ requirements.txt, incl. JupyterLab), Metashape Pro (GUI + Python module),
+# rclone, exiftool.
+#
+# Expects env: METASHAPE_VERSION, UV_PYTHON_INSTALL_DIR, VIRTUAL_ENV; uv on PATH.
+# Optional env: WORKSPACE_UID (default 1000), the workspace user that owns /opt/venv and Metashape.
+set -euxo pipefail
+export DEBIAN_FRONTEND=noninteractive
+HERE="$(cd "$(dirname "$0")" && pwd)"
+CODENAME=resolute # Ubuntu 26.04
+: "${METASHAPE_VERSION:?}" "${VIRTUAL_ENV:?}"
+WORKSPACE_UID="${WORKSPACE_UID:-1000}"
+
+# --- Base tools and Metashape runtime libraries ---------------------------------------------------
+apt-get update
+apt-get install -y --no-install-recommends \
+  ca-certificates curl wget gnupg sudo git less nano vim htop tmux unzip zip rsync jq \
+  rclone libimage-exiftool-perl build-essential locales tzdata \
+  libgl1 libglu1-mesa libglib2.0-0 libgomp1 libcurl4 libfontconfig1 libdbus-1-3 \
+  libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+  libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+# --- R + r2u (CRAN as Ubuntu binaries; install.packages() goes through bspm) ----------------------
+# Mirrors r2u's add_cranapt script.
+curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc \
+  -o /etc/apt/trusted.gpg.d/cran_ubuntu_key.asc
+echo "deb [arch=amd64] https://cloud.r-project.org/bin/linux/ubuntu ${CODENAME}-cran40/" \
+  > /etc/apt/sources.list.d/cran_r.list
+curl -fsSL https://eddelbuettel.github.io/r2u/assets/dirk_eddelbuettel_key.asc \
+  -o /etc/apt/trusted.gpg.d/cranapt_key.asc
+echo "deb [arch=amd64] https://r2u.stat.illinois.edu/ubuntu ${CODENAME} main" \
+  > /etc/apt/sources.list.d/cranapt.list
+printf 'Package: *\nPin: release o=CRAN-Apt Project\nPin: release l=CRAN-Apt Packages\nPin-Priority: 700\n' \
+  > /etc/apt/preferences.d/99cranapt
+apt-get update
+apt-get install -y --no-install-recommends r-base-core r-base-dev python3-dbus python3-gi python3-apt r-cran-bspm
+cat >> /etc/R/Rprofile.site <<'EOF'
+options(repos = c(CRAN = "https://cloud.r-project.org"))
+options(bspm.sudo = TRUE, bspm.version.check = FALSE)
+suppressMessages(bspm::enable())
+EOF
+# Preinstalled R packages (r2u binaries).
+grep -v '^\s*#' "$HERE/r-packages.txt" | xargs apt-get install -y --no-install-recommends
+
+# --- QGIS desktop (official qgis.org repo, latest release for this Ubuntu) -----------------------
+mkdir -p /etc/apt/keyrings
+curl -fsSL https://download.qgis.org/downloads/qgis-archive-keyring.gpg \
+  -o /etc/apt/keyrings/qgis-archive-keyring.gpg
+printf '%s\n' 'Types: deb' 'URIs: https://qgis.org/ubuntu' "Suites: ${CODENAME}" \
+  'Architectures: amd64' 'Components: main' 'Signed-By: /etc/apt/keyrings/qgis-archive-keyring.gpg' \
+  > /etc/apt/sources.list.d/qgis.sources
+apt-get update
+apt-get install -y --no-install-recommends qgis qgis-plugin-grass
+
+# --- Python (uv-managed, pinned version) + JupyterLab and common packages ------------------------
+uv venv "$VIRTUAL_ENV" --python 3.12
+uv pip install --no-cache -r "$HERE/requirements.txt"
+
+# --- Metashape Professional (same 2.2 minor as the automate-metashape workflow image) ------------
+# License: AGISOFT_FLS (host:port) is set at runtime from the `agisoft-license` secret. The Python
+# module reads it directly; the template's startup script writes the GUI's server.lic from it.
+V=$(echo "$METASHAPE_VERSION" | tr . _)
+curl -fsSL "https://download.agisoft.com/metashape-pro_${V}_amd64.tar.gz" | tar -xz -C /opt
+ln -sf /opt/metashape-pro/metashape.sh /usr/local/bin/metashape
+uv pip install --no-cache \
+  "https://download.agisoft.com/Metashape-${METASHAPE_VERSION}-cp37.cp38.cp39.cp310.cp311-abi3-linux_x86_64.whl"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Agisoft Metashape Pro' \
+  'Exec=/opt/metashape-pro/metashape.sh' 'Icon=/opt/metashape-pro/metashape.png' 'Categories=Graphics;' \
+  > /usr/share/applications/metashape.desktop
+
+# The workspace user owns the Python env (session-only package adds; use a venv in $HOME to persist)
+# and the Metashape dir (the startup script writes server.lic there).
+chown -R "${WORKSPACE_UID}:${WORKSPACE_UID}" "$VIRTUAL_ENV" /opt/metashape-pro
+
+apt-get clean
+rm -rf /var/lib/apt/lists/*

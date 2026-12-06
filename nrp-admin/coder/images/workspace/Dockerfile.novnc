@@ -1,0 +1,43 @@
+# OFO Coder workspace image, noVNC variant (ghcr.io/open-forest-observatory/coder-workspace).
+# Ubuntu 26.04 + Xfce desktop (Adwaita theme, Nautilus file manager) via TigerVNC/noVNC, plus the shared
+# OFO toolset from install-tools.sh. Built by .github/workflows/publish-coder-workspace-image.yml.
+FROM ubuntu:26.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG METASHAPE_VERSION=2.2.3
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Etc/UTC \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+
+# --- Workspace user: Ubuntu's built-in `ubuntu` (UID/GID 1000, which the template runs pods as), with
+# bash and passwordless sudo. Same user and home (/home/ubuntu) as the Selkies image.
+RUN apt-get update && apt-get install -y --no-install-recommends sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    && test "$(id -u ubuntu)" = 1000 \
+    && usermod --shell /bin/bash ubuntu \
+    && echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ubuntu \
+    && chmod 0440 /etc/sudoers.d/ubuntu
+
+# --- Desktop: Xfce with Adwaita theme + Nautilus, TigerVNC, noVNC, supervisord ---------------------
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xfce4 xfce4-terminal dbus-x11 x11-xserver-utils xfonts-base fonts-dejavu \
+      adwaita-icon-theme gnome-themes-extra nautilus \
+      tigervnc-standalone-server novnc websockify supervisor \
+    && rm -rf /var/lib/apt/lists/*
+# System-wide defaults (users can still change them; per-user settings live in ~/.config/xfce4).
+COPY xfce/xsettings.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
+COPY xfce/helpers.rc /etc/xdg/xfce4/helpers.rc
+COPY xfce/mimeapps.list /etc/xdg/mimeapps.list
+
+# --- Shared OFO toolset ----------------------------------------------------------------------------
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /uvx /usr/local/bin/
+COPY install-tools.sh requirements.txt r-packages.txt /tmp/ofo-build/
+RUN bash /tmp/ofo-build/install-tools.sh && rm -rf /tmp/ofo-build
+
+# --- Desktop services: supervisord runs Xtigervnc (:1, localhost only) + Xfce + noVNC on :6081 ------
+COPY supervisord.conf /etc/coder-desktop/supervisord.conf
+COPY novnc-index.html /usr/share/novnc/index.html
+
+USER ubuntu
+WORKDIR /home/ubuntu
