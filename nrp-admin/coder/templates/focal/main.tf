@@ -1,9 +1,9 @@
 # Coder workspace template for NRP, adapted from
 # https://github.com/coder/coder/tree/main/examples/templates/kubernetes
 # NRP-specific changes: requests == limits (20% rule), rook-ceph-block home PVC,
-# preferred US-West node affinity (same region as the storage), path-based code-server,
-# optional single-GPU toggle, optional OFO images (images/workspace: GNOME Flashback/noVNC or Selkies KDE)
-# with desktop + JupyterLab apps.
+# preferred US-West node affinity (same region as the storage), excluded broken nodes, path-based code-server,
+# optional single-GPU toggle, optional OFO image (images/workspace: Selkies KDE desktop) with desktop +
+# JupyterLab apps.
 
 terraform {
   required_providers {
@@ -98,7 +98,7 @@ data "coder_parameter" "home_disk_size" {
 data "coder_parameter" "gpu" {
   name         = "gpu"
   display_name = "Attach a GPU"
-  description  = "Adds one NVIDIA GPU. NRP flags GPUs under ~40% utilization, so stop the workspace (or turn this off) when not actively using it."
+  description  = "Adds one NVIDIA GPU."
   type         = "bool"
   default      = "false"
   mutable      = true
@@ -112,17 +112,13 @@ data "coder_parameter" "image" {
   default      = "codercom/enterprise-base:ubuntu"
   mutable      = true
   option {
-    name  = "Ubuntu (terminal + code-server)"
+    name  = "Ubuntu stock image (terminal + code-server)"
     value = "codercom/enterprise-base:ubuntu"
   }
   option {
-    # Built from nrp-admin/coder/images/workspace by GitHub Actions.
-    name  = "OFO workspace, GNOME desktop (noVNC): Python/Jupyter, R (r2u), QGIS, Metashape"
-    value = "ghcr.io/open-forest-observatory/coder-workspace-vnc"
-  }
-  option {
-    # Same tools, on Selkies' KDE Plasma desktop image (smoother; uses the GPU if one is attached).
-    name  = "OFO workspace, KDE desktop (Selkies): Python/Jupyter, R (r2u), QGIS, Metashape"
+    # Built from nrp-admin/coder/images/workspace by GitHub Actions: OFO tools on Selkies' KDE Plasma
+    # desktop image (uses the GPU if one is attached).
+    name  = "OFO dev image with Ubuntu 26.04 and KDE desktop (Selkies remote desktop)"
     value = "ghcr.io/open-forest-observatory/coder-workspace-selkies"
   }
 }
@@ -141,12 +137,15 @@ data "coder_parameter" "image_tag" {
 }
 
 locals {
-  is_vnc_image     = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-vnc"
+  # Nodes workspaces must never land on. Keep in sync with helm/values.yaml and postgres/coder-db.yaml;
+  # see README "Excluded nodes" for why each is listed.
+  excluded_nodes = ["ucm-fiona01.ucmerced.edu"]
+
   is_selkies_image = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-selkies"
-  is_ofo_image     = local.is_vnc_image || local.is_selkies_image
+  is_ofo_image     = local.is_selkies_image # the only OFO image, for now
   image            = local.is_ofo_image ? "${data.coder_parameter.image.value}:${data.coder_parameter.image_tag.value}" : data.coder_parameter.image.value
 
-  # UID 1000 is `ubuntu` in both OFO images and `coder` in the stock Coder image.
+  # UID 1000 is `ubuntu` in the OFO image and `coder` in the stock Coder image.
   home_dir = local.is_ofo_image ? "/home/ubuntu" : "/home/coder"
   # Selkies image: `sudo` is a fakeroot alias, `sudo-root` is real root. Hand the (new) home volume
   # to the user before the agent starts, as NRP's Selkies template does.
@@ -187,13 +186,10 @@ resource "coder_agent" "main" {
       printf '[license_server]\nhost = %s\nport = %s\n' "$${AGISOFT_FLS%:*}" "$${AGISOFT_FLS##*:}" \
         > /opt/metashape-pro/server.lic
     fi
-    # OFO noVNC image: start the desktop (Xtigervnc + GNOME Flashback + noVNC on :6081). The Selkies image's
-    # desktop is started by the selkies module. OFO images: start JupyterLab (:8888).
-    if [ -f /etc/coder-desktop/supervisord.conf ]; then
-      supervisord -c /etc/coder-desktop/supervisord.conf
-    fi
-    if command -v jupyter-lab >/dev/null 2>&1; then
-      nohup jupyter-lab --no-browser --ServerApp.ip=127.0.0.1 --ServerApp.port=8888 \
+    # OFO image: start JupyterLab (:8888). Its desktop is started by the selkies module.
+    # JupyterLab runs from the image env (/opt/envs/ofo), which is never on PATH; use its full path.
+    if [ -x /opt/envs/ofo/bin/jupyter-lab ]; then
+      nohup /opt/envs/ofo/bin/jupyter-lab --no-browser --ServerApp.ip=127.0.0.1 --ServerApp.port=8888 \
         --ServerApp.token='' --ServerApp.password='' --ServerApp.allow_remote_access=True \
         --ServerApp.base_url='${local.app_path_prefix}/jupyter/' \
         --ServerApp.root_dir="$HOME" >/tmp/jupyter.log 2>&1 &
@@ -233,33 +229,16 @@ module "code-server" {
   order     = 1
 }
 
-resource "coder_app" "novnc" {
-  count        = local.is_vnc_image ? data.coder_workspace.me.start_count : 0
-  agent_id     = coder_agent.main.id
-  slug         = "vnc"
-  display_name = "Desktop"
-  icon         = "/icon/novnc.svg"
-  url          = "http://localhost:6081" # image's index.html redirects to noVNC with the right ws path
-  subdomain    = false                   # path-based, works without a wildcard access URL
-  share        = "owner"
-  open_in      = "tab" # default is a separate "slim" popup window
-  order        = 2
-  healthcheck {
-    url       = "http://localhost:6081/vnc.html"
-    interval  = 5
-    threshold = 15
-  }
-}
-
 # Selkies desktop app: the module starts `selkies session` (KDE) on :8080 and adds the app.
 # subdomain = false because we have no wildcard access URL; Selkies' support for being served under
 # a path prefix is undocumented, so if the app loads but doesn't connect, this is the likely cause.
 module "selkies" {
   count               = local.is_selkies_image ? data.coder_workspace.me.start_count : 0
-  source              = "git::https://github.com/selkies-project/selkies.git//addons/coder?ref=main"
+  source              = "./modules/selkies" # vendored copy of upstream addons/coder; see its UPSTREAM.md
   agent_id            = coder_agent.main.id
   desktop_environment = "kde"
   subdomain           = false
+  open_in             = "tab" # added in our copy; upstream always opens a popup window
   order               = 2
 }
 
@@ -406,9 +385,19 @@ resource "kubernetes_deployment_v1" "main" {
           }
         }
 
-        # rook-ceph-block lives in US West; prefer nodes there for disk I/O.
+        # rook-ceph-block lives in US West; prefer nodes there for disk I/O. Never schedule on nodes
+        # known to be broken (local.excluded_nodes; see README "Excluded nodes").
         affinity {
           node_affinity {
+            required_during_scheduling_ignored_during_execution {
+              node_selector_term {
+                match_expressions {
+                  key      = "kubernetes.io/hostname"
+                  operator = "NotIn"
+                  values   = local.excluded_nodes
+                }
+              }
+            }
             preferred_during_scheduling_ignored_during_execution {
               weight = 100
               preference {

@@ -14,8 +14,15 @@ spec:
   affinity:
     # CNPG's default pod anti-affinity ("preferred", per hostname) spreads the instances across nodes;
     # with NRP's node count they practically always land on different nodes.
-    # Prefer the US West region, where rook-ceph-block storage lives.
+    # Prefer the US West region, where rook-ceph-block storage lives. Never use nodes known to be
+    # broken (keep in sync with the template's excluded_nodes; see README "Excluded nodes").
     nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: NotIn
+                values: ["ucm-fiona01.ucmerced.edu"]
       preferredDuringSchedulingIgnoredDuringExecution:
         - weight: 100
           preference:

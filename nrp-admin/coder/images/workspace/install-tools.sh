@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Shared by Dockerfile.vnc (GNOME Flashback/noVNC)
-# and Dockerfile.selkies (Selkies KDE), so both images carry the same software. Run as real root.
+# Installs the OFO workspace toolset into an Ubuntu 26.04 image. Used by Dockerfile.selkies; kept separate
+# so another image (e.g. a different desktop) can reuse it. Run as real root.
 #
 # Tool choices follow the Jetstream2 dev VMs (github.com/open-forest-observatory/ofo-ansible), without
 # conda, RStudio Server, iRODS or Sublime: R with r2u binaries (+ r-packages.txt), QGIS desktop,
-# Python via uv (+ requirements.txt, incl. JupyterLab), Metashape Pro (GUI + Python module),
+# Python via uv (+ requirements.txt, incl. JupyterLab; conda-style `act`/`mkenv` helpers in ofo-envs.sh), Metashape Pro (GUI + Python module),
 # rclone, exiftool.
 #
 # Usage: install-tools.sh <step>, one Dockerfile RUN per step, in this order:
@@ -14,8 +14,9 @@
 # requirements.txt) leaves earlier layers cached on nodes. Steps are ordered least- to most-often
 # changed. Each step cleans the apt lists it fetched so they don't end up in its layer.
 #
-# Expects env: METASHAPE_VERSION, UV_PYTHON_INSTALL_DIR, VIRTUAL_ENV; uv on PATH.
-# Optional env: WORKSPACE_UID (default 1000), the workspace user that owns /opt/venv and Metashape.
+# Expects env (build-time only): METASHAPE_VERSION; UV_PYTHON_INSTALL_DIR (where uv puts the image's
+# Python); VIRTUAL_ENV (the image env to create, e.g. /opt/envs/ofo). uv on PATH.
+# Optional env: WORKSPACE_UID (default 1000), the workspace user that owns the image env and Metashape.
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -100,12 +101,19 @@ metashape)
 
 # --- Python (uv-managed, pinned version) + JupyterLab, common packages, Metashape module ---------
 python)
-  uv venv "$VIRTUAL_ENV" --python 3.12
+  # The image env, $VIRTUAL_ENV (/opt/envs/ofo): never auto-activated; `act ofo` activates it in a
+  # shell, and JupyterLab runs from it. --seed adds pip, so Jupyter's `%pip install` works.
+  mkdir -p "$(dirname "$VIRTUAL_ENV")"
+  uv venv "$VIRTUAL_ENV" --python 3.12 --seed
   uv pip install --no-cache -r "$HERE/requirements.txt"
   uv pip install --no-cache \
     "https://download.agisoft.com/Metashape-${METASHAPE_VERSION}-cp37.cp38.cp39.cp310.cp311-abi3-linux_x86_64.whl"
-  # The workspace user owns the env (session-only package adds; use a venv in $HOME to persist).
+  # The workspace user owns the env (package adds last only until restart; make your own env with
+  # `mkenv` to persist).
   chown -R "${WORKSPACE_UID}:${WORKSPACE_UID}" "$VIRTUAL_ENV"
+  # act / deact / mkenv for interactive bash (login shells via profile.d, others via bash.bashrc).
+  install -m 644 "$HERE/ofo-envs.sh" /etc/profile.d/ofo-envs.sh
+  echo '[ -f /etc/profile.d/ofo-envs.sh ] && . /etc/profile.d/ofo-envs.sh' >> /etc/bash.bashrc
   ;;
 
 *)

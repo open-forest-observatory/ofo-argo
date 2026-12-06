@@ -15,8 +15,9 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
 | `templates/focal/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
-| `images/workspace/` | The two OFO workspace images (Ubuntu 26.04): `Dockerfile.vnc` (GNOME Flashback/noVNC) and `Dockerfile.selkies` (Selkies KDE). Both install the same tools via `install-tools.sh` |
-| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds them to `ghcr.io/open-forest-observatory/coder-workspace-vnc` and `…/coder-workspace-selkies` |
+| `templates/focal/modules/selkies/` | Vendored copy of Selkies' Coder module, changed to open the app in a browser tab. `UPSTREAM.md` gives the upstream commit and how to update |
+| `images/workspace/` | The OFO workspace image (Ubuntu 26.04, Selkies KDE desktop): `Dockerfile.selkies`, with the tools installed by `install-tools.sh` |
+| `../../.github/workflows/publish-coder-workspace-image.yml` | Builds it to `ghcr.io/open-forest-observatory/coder-workspace-selkies` |
 
 ## Design decisions
 
@@ -166,31 +167,33 @@ CPUs. So `cpu.max` reading `max` is expected. `htop` and `free` show the whole n
 
 Admin → Users → Create user (password login). Users can then run `coder login` and create workspaces.
 
-### 9. OFO workspace images (optional template images)
+### 9. OFO workspace image (optional template image)
 
-The template's **Image** parameter offers the stock Coder image or one of two OFO images built from
-`images/workspace/`. They differ only in the desktop:
+The template's **Image** parameter offers the stock Coder image or the OFO image (`Dockerfile.selkies`, image
+`coder-workspace-selkies`), built from `images/workspace/`. It's built on Selkies' KDE Plasma image
+(`selkies-egl-desktop`). The desktop is streamed to the browser as video, and it uses the GPU when one is attached
+(CPU/x264 encoding otherwise). The template's `selkies` module (vendored in `templates/focal/modules/selkies/`, see its `UPSTREAM.md`) starts it and adds the **Selkies** app, opening in a browser tab. In this image
+`sudo` is a fakeroot alias and `sudo-root` is real root; R's package installs are routed to `sudo-root`. The user is
+`ubuntu` (UID 1000), with home `/home/ubuntu`; the stock Coder image's user is `coder`, with home `/home/coder`.
 
-- **GNOME (noVNC)** (`Dockerfile.vnc`, image `coder-workspace-vnc`): GNOME Flashback, the classic GNOME layout
-  (metacity window manager, gnome-panel, Nautilus, Adwaita). TigerVNC runs on localhost and is served through noVNC
-  as the **Desktop** app. GNOME 50's session manager needs systemd, which containers don't have, so supervisord
-  (`supervisord.conf`) starts the Flashback parts directly; screen lock and blanking are off
-  (`desktop/90-ofo-desktop.gschema.override`).
-- **KDE (Selkies)** (`Dockerfile.selkies`, image `coder-workspace-selkies`): built on Selkies' KDE Plasma image
-  (`selkies-egl-desktop`). The desktop is streamed as video, so it's smoother, and it uses the GPU when one is
-  attached (CPU/x264 otherwise). The template's `selkies` module starts it and adds the **Selkies** app. In this
-  image `sudo` is a fakeroot alias and `sudo-root` is real root. R's package installs are routed to `sudo-root`.
+Why only Selkies: a VNC image (TigerVNC + noVNC) was tried with Xfce and then GNOME Flashback and dropped
+(2026-12-06) in favor of one desktop. Modern GNOME Shell doesn't fit: on Ubuntu 26.04 it needs Wayland and
+systemd, and without a GPU it renders in software and is sluggish. A GNOME-on-Selkies image for GPU workspaces
+on a 24.04 base is a possible later experiment. The last VNC version is in git history (commit ad1059b, `images/workspace/Dockerfile.vnc`).
 
-In both images the user is `ubuntu` (UID 1000), with home `/home/ubuntu`. Selkies' base image is built around that
-user, so the VNC image uses it too. That keeps a workspace's home directory at the same path if it switches
-between the two. The stock Coder image's user is `coder`, with home `/home/coder`.
+`install-tools.sh` installs the tools, one image layer per step (faster parallel pulls; see the script header).
+Layers are zstd-compressed by the workflow. `glycin-rlimit-shim.c` works around GTK apps crashing on nodes that
+report `MemAvailable: 0` (see the file).
 
-Both images install the same tools through `install-tools.sh`:
+The image installs:
 
 - **JupyterLab**;
-- Python 3.12 in `/opt/venv`, managed by uv, with packages from `requirements.txt`;
+- Python 3.12 with packages from `requirements.txt` and the Metashape module, in the image env `/opt/envs/ofo`
+  (see "Python in workspaces" below);
 - R with r2u, so `install.packages()` installs Ubuntu binaries, with the packages in `r-packages.txt` preinstalled;
-- QGIS desktop with the GRASS plugin;
+- QGIS desktop with the GRASS plugin. QGIS embeds Ubuntu's Python (3.14) and fails ("Couldn't load SIP module")
+  if started from a shell with an env active, so `deact` first (or use the desktop menu). Standalone PyQGIS
+  scripts must use `/usr/bin/python3`;
 - Metashape Pro, both the GUI (`metashape`, also in the desktop menu) and the Python module;
 - rclone and exiftool.
 
@@ -202,8 +205,8 @@ under a path. If its app loads but never connects, that's the likely reason, and
 
 1. Push changes under `images/workspace/` to GitHub. The workflow builds and pushes `:latest` (on main), a
    `:<branch>` tag and a `:sha-<commit>` tag. You can also run it by hand from the Actions tab (workflow_dispatch).
-2. After the first build, make each package public (GitHub → open-forest-observatory → Packages →
-   `coder-workspace-vnc` / `coder-workspace-selkies` → Package settings → Change visibility). NRP pulls them anonymously.
+2. After the first build, make the package public (GitHub → open-forest-observatory → Packages →
+   `coder-workspace-selkies` → Package settings → Change visibility). NRP pulls them anonymously.
 3. Metashape license: workspaces read `AGISOFT_FLS` from the `agisoft-license` secret, the same one the Argo
    workflows use. Create it in this namespace:
 
@@ -219,9 +222,35 @@ kubectl create secret generic agisoft-license -n $NS --from-literal=license_serv
    exists only after a build on main. To test a branch's image, enter its branch tag (e.g. `dy-nrp-coder`) or a
    `sha-<commit>` tag.
 
-To change versions, edit `METASHAPE_VERSION` in both Dockerfiles (keep it in line with the automate-metashape image
+To change versions, edit `METASHAPE_VERSION` in `Dockerfile.selkies` (keep it in line with the automate-metashape image
 and the license), the Python version in `install-tools.sh`, or `requirements.txt` / `r-packages.txt`. To pin the
 Selkies base, set `SELKIES_IMAGE` in `Dockerfile.selkies` to a dated tag (`26.04-YYYYMMDDHHMMSS`).
+
+#### Python in workspaces
+
+Like conda, but on uv: shells start stock (Ubuntu's Python 3.14, where `pip install` is refused, PEP 668), and you
+activate a named env when you want one. The helpers come from `images/workspace/ofo-envs.sh` (installed as
+`/etc/profile.d/ofo-envs.sh`, sourced by every interactive bash):
+
+| Command | Does |
+|---|---|
+| `act` | List envs: yours (`~/envs`), then the image's (`/opt/envs`), and the active one |
+| `act <name>` | Activate `~/envs/<name>`, else `/opt/envs/<name>` (tab-completes) |
+| `deact` | Deactivate |
+| `mkenv <name> [version]` | Create `~/envs/<name>` with Python `version` (default 3.12), including pip |
+
+- **Image env `ofo`** (`/opt/envs/ofo`): Python 3.12, `requirements.txt` (incl. JupyterLab), and the Metashape
+  module. JupyterLab runs from it and it's the default notebook kernel. Packages you add to it last only until the
+  workspace restarts; to change it for everyone, edit `requirements.txt` and rebuild.
+- **Your envs** (`~/envs/<name>`): on the home disk, so they persist. Their Python is downloaded by uv into
+  `~/.local/share/uv/python` (also home disk), never Ubuntu's or the image's, so image rebuilds can't break them.
+  Inside an activated env, install with `uv pip install <pkg>` (fast) or `pip install`. Metashape module:
+  `uv pip install https://download.agisoft.com/Metashape-2.2.3-cp37.cp38.cp39.cp310.cp311-abi3-linux_x86_64.whl`.
+- **Use an env in Jupyter:** `act <name>; uv pip install ipykernel; python -m ipykernel install --user --name <name>`.
+  The kernel registration lives in `~/.local/share/jupyter`, so it persists.
+- **Projects:** uv's own project workflow (`uv init`, `uv add <pkg>`, `uv run ...`, with a `.venv` in the project and
+  a `uv.lock`) works as usual and doesn't need `act`.
+- uv's download cache is `~/.cache/uv` (home disk); envs share files from it, so extra envs are cheap.
 
 ## Operations
 
@@ -258,6 +287,40 @@ kubectl delete -f postgres/coder-db.yaml
 ```bash
 kubectl delete deploy,pvc -n $NS -l app.kubernetes.io/part-of=coder
 ```
+
+## Excluded nodes
+
+Some NRP nodes are broken in ways that affect us. Kubernetes has no namespace-wide way for us to avoid a
+node (NRP's Gatekeeper mutations are cluster-scoped and admin-only, there's no Kyverno, and we can't edit the
+namespace), so each workload carries a required `kubernetes.io/hostname NotIn [...]` node-affinity rule. The
+list lives in three places; keep them identical:
+
+- `templates/focal/main.tf`, `local.excluded_nodes` (workspaces)
+- `helm/values.yaml`, `coder.affinity` (Coder server)
+- `postgres/coder-db.yaml`, `spec.affinity.nodeAffinity` (database)
+
+| Node | Added | Why |
+|---|---|---|
+| `ucm-fiona01.ucmerced.edu` | 2026-12-06 | Pods see `MemAvailable: 0 kB` in `/proc/meminfo`, which breaks GTK image loading (glycin; see `images/workspace/glycin-rlimit-shim.c`), and image pulls there were the slowest seen (3.5 to 6+ min). Reported to NRP. |
+
+To change the list, edit all three files, then apply each:
+
+```bash
+coder templates push focal -d templates/focal --variable namespace=$NS --yes
+```
+
+```bash
+helm upgrade coder coder-v2/coder -n $NS -f helm/values.yaml --version 2.38.6
+```
+
+```bash
+kubectl apply -f postgres/coder-db.yaml
+```
+
+Workspaces pick up the template change on their next start. Already-running pods are never moved (the rule
+is only checked at scheduling). The Helm upgrade restarts the Coder server (a minute of downtime), and CNPG
+rolls the database instances one at a time, with a brief switchover if the primary restarts. Remove a node
+from the list once NRP has fixed it.
 
 ## Adding GitHub login later
 

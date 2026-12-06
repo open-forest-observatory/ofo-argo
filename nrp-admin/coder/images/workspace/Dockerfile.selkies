@@ -1,6 +1,6 @@
 # OFO Coder workspace image, Selkies variant (ghcr.io/open-forest-observatory/coder-workspace-selkies).
 # Selkies' KDE Plasma desktop image (streamed to the browser; GPU-accelerated when a GPU is attached,
-# CPU/x264 otherwise) plus the same OFO toolset as the noVNC image, from install-tools.sh.
+# CPU/x264 otherwise) plus the OFO toolset from install-tools.sh.
 # Built by .github/workflows/publish-coder-workspace-image.yml.
 #
 # Base: github.com/selkies-project/docker-selkies-egl-desktop (MPL-2.0). The EGL variant runs with or
@@ -10,9 +10,11 @@ ARG SELKIES_IMAGE=ghcr.io/selkies-project/selkies-egl-desktop:26.04
 FROM ${SELKIES_IMAGE}
 
 ARG METASHAPE_VERSION=2.2.3
-ENV UV_PYTHON_INSTALL_DIR=/opt/python \
-    VIRTUAL_ENV=/opt/venv \
-    PATH=/opt/venv/bin:$PATH
+# The image's Python env and the uv-managed Python it uses. Build-time only (ARG, not ENV): nothing is
+# activated at runtime (users run `act ofo`; see ofo-envs.sh), and at runtime uv keeps users' Pythons in
+# its default, ~/.local/share/uv/python on the home disk, not in root-owned /opt/python.
+ARG VIRTUAL_ENV=/opt/envs/ofo
+ARG UV_PYTHON_INSTALL_DIR=/opt/python
 
 # The base image builds as UID 1000 under fakeroot; our installs need real root and a plain shell.
 USER 0
@@ -29,7 +31,7 @@ RUN bash /tmp/ofo-build/install-tools.sh qgis
 RUN bash /tmp/ofo-build/install-tools.sh metashape
 COPY r-packages.txt /tmp/ofo-build/
 RUN bash /tmp/ofo-build/install-tools.sh r-packages
-COPY requirements.txt /tmp/ofo-build/
+COPY requirements.txt ofo-envs.sh /tmp/ofo-build/
 RUN bash /tmp/ofo-build/install-tools.sh python && rm -rf /tmp/ofo-build
 
 # In this image `sudo` is a fakeroot alias (packages it "installs" aren't really installed) and

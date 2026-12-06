@@ -22,9 +22,16 @@ coder:
       cpu: "1"
       memory: 2Gi
 
-  # Prefer US West, near the database (replaces the chart's default affinity).
+  # Prefer US West, near the database (replaces the chart's default affinity). Never use nodes known
+  # to be broken (keep in sync with the template's excluded_nodes; see README "Excluded nodes").
   affinity:
     nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: NotIn
+                values: ["ucm-fiona01.ucmerced.edu"]
       preferredDuringSchedulingIgnoredDuringExecution:
         - weight: 100
           preference:
