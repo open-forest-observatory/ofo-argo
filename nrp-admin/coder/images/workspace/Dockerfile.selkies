@@ -39,6 +39,11 @@ RUN mkdir -p /opt/bspm-sudo \
     && chmod 755 /opt/bspm-sudo/sudo \
     && echo 'Sys.setenv(PATH = paste("/opt/bspm-sudo", Sys.getenv("PATH"), sep = ":"))' >> /etc/R/Rprofile.site
 
+# Disable KWallet (KDE's password store) system-wide. Otherwise apps that save credentials through it,
+# e.g. QGIS, pop up a wallet-setup dialog (Blowfish vs GPG) on first use. QGIS falls back to its own
+# password store. A user's ~/.config/kwalletrc, if present, overrides this.
+RUN mkdir -p /etc/xdg && printf '[Wallet]\nEnabled=false\nFirst Use=false\n' > /etc/xdg/kwalletrc
+
 # No `selkies-privileged-files restore` here: upstream needs it because it installs under fakeroot,
 # which drops setuid bits, and its saved list isn't kept in the published image. We install as real root.
 
