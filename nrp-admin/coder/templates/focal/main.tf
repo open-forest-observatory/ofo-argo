@@ -141,6 +141,9 @@ locals {
   # see README "Excluded nodes" for why each is listed.
   excluded_nodes = ["ucm-fiona01.ucmerced.edu"]
 
+  # Where the team's shared volume (PVC ofo-share) appears in every workspace.
+  shared_mount = "/ofo-share"
+
   is_selkies_image = data.coder_parameter.image.value == "ghcr.io/open-forest-observatory/coder-workspace-selkies"
   is_ofo_image     = local.is_selkies_image # the only OFO image, for now
   image            = local.is_ofo_image ? "${data.coder_parameter.image.value}:${data.coder_parameter.image_tag.value}" : data.coder_parameter.image.value
@@ -313,6 +316,9 @@ resource "kubernetes_deployment_v1" "main" {
           run_as_user     = 1000
           fs_group        = 1000
           run_as_non_root = true
+          # Give volumes group 1000 only if their top folder doesn't already have it. The default
+          # ("Always") re-chowns every file on every start, which would crawl the 4 TiB shared volume.
+          fs_group_change_policy = "OnRootMismatch"
         }
 
         container {
@@ -369,6 +375,12 @@ resource "kubernetes_deployment_v1" "main" {
             mount_path = "/dev/shm"
             name       = "dshm"
           }
+          # Team-wide shared storage: one CephFS volume, read-write in every workspace (see README
+          # "Shared storage" and shared/ofo-share.yaml).
+          volume_mount {
+            mount_path = local.shared_mount
+            name       = "ofo-share"
+          }
         }
 
         volume {
@@ -382,6 +394,15 @@ resource "kubernetes_deployment_v1" "main" {
           name = "dshm"
           empty_dir {
             medium = "Memory"
+          }
+        }
+
+        # Created once outside the template (kubectl apply -f shared/ofo-share.yaml), so it outlives
+        # workspaces. If it's missing, workspaces stay Pending until it exists.
+        volume {
+          name = "ofo-share"
+          persistent_volume_claim {
+            claim_name = "ofo-share"
           }
         }
 

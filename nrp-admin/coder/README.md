@@ -14,6 +14,7 @@ NRP also runs a shared instance at coder.nrp-nautilus.io; we self-host to contro
 | --- | --- |
 | `postgres/coder-db.yaml` | CloudNativePG Postgres cluster (`coder-db`). The operator generates secret `coder-db-app` |
 | `helm/values.yaml` | Coder Helm chart values (DB URL, access URL, HAProxy ingress, resources) |
+| `shared/ofo-share.yaml` | 4 TiB CephFS volume shared read-write by all workspaces, at `/ofo-share` |
 | `templates/focal/main.tf` | Workspace template (Kubernetes Deployment + RBD home PVC), adapted for NRP policies |
 | `templates/focal/modules/selkies/` | Vendored copy of Selkies' Coder module, changed to open the app in a browser tab. `UPSTREAM.md` gives the upstream commit and how to update |
 | `images/workspace/` | The OFO workspace image (Ubuntu 26.04, Selkies KDE desktop): `Dockerfile.selkies`, with the tools installed by `install-tools.sh` |
@@ -131,6 +132,14 @@ coder login https://focal-coder.nrp-nautilus.io
 ```
 
 ### 6. Push the workspace template
+
+Create the shared volume first; every workspace mounts it and stays Pending without it (see
+[Shared storage](#shared-storage)):
+
+```bash
+kubectl apply -f shared/ofo-share.yaml
+kubectl get pvc ofo-share -n $NS   # expect STATUS Bound
+```
 
 ```bash
 coder templates push focal -d templates/focal --variable namespace=$NS --yes
@@ -287,6 +296,32 @@ kubectl delete -f postgres/coder-db.yaml
 ```bash
 kubectl delete deploy,pvc -n $NS -l app.kubernetes.io/part-of=coder
 ```
+
+The shared volume isn't labeled `part-of=coder`, so the line above leaves it. Deleting it destroys the team's
+shared files, so copy out anything needed first:
+
+```bash
+kubectl delete -f shared/ofo-share.yaml
+```
+
+## Shared storage
+
+`shared/ofo-share.yaml` is a single 4 TiB CephFS volume (`ReadWriteMany`, storage class `rook-cephfs`, the same
+Ceph cluster as the home disks). The template mounts it read-write at `/ofo-share` in every workspace, from any
+node, at the same time. Home folders differ: each is a separate Ceph block volume (`rook-ceph-block`, xfs), a
+network-backed virtual disk that only its own workspace can attach.
+
+- **Lifecycle:** it's created once with `kubectl apply` (setup step 6), not by the template, so deleting a workspace
+  or the template never touches it.
+- **Permissions:** every workspace runs as UID/GID 1000, so everyone can read and write everyone's files. The pod's
+  `fs_group_change_policy = "OnRootMismatch"` gives the volume group 1000 on first mount, without re-chowning
+  every file on later starts.
+- **Not backed up** by NRP. Keep originals of important data elsewhere (rclone is installed).
+- **Good for** shared data, scripts and outputs. **Not for** files that several workspaces write at the same moment
+  (SQLite databases, a Python env in use from two workspaces); file locking over CephFS is unreliable for that.
+- **Speed:** a network filesystem: fine for large files, slower than the home disk for many small ones.
+- **Grow it:** raise `storage` in the file and `kubectl apply -f shared/ofo-share.yaml` (CephFS expands online;
+  it can't shrink).
 
 ## Excluded nodes
 
