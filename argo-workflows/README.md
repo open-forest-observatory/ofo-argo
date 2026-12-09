@@ -75,13 +75,17 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`N_WORKERS`** (default: `12`): Number of parallel workers used when chipping the images.
 
-- **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the imagery.
+- **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the imagery and upload the outputs.
 
 - **`TREE_DETECTION_FRAMEWORK_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-detection-framework Docker image, used for tree detection.
 
 - **`GEOGRAYPHER_IMAGE_TAG`** (default: `"main"`): Version tag for the geograypher Docker image, used to render the tree IDs.
 
 - **`CV_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the cv-utils Docker image, used to chip the images.
+
+- **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image, used to classify the chips.
+
+- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to aggregate the per-chip predictions to trees.
 
 ## Running the workflow
 
@@ -266,6 +270,60 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 - **`TRAINING_EPOCHS`** (default: `"10"`): Number of epochs to train for.
 
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image.
+
+- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to reorganize the chips and compute the image statistics.
+
+- **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the training data and upload the model.
+
+## Evaluate classification model on pre-chipped imagery
+This workflow (`evaluate-classification-model.yaml`) measures how well a trained species classification model predicts the species recorded in the field. It uses the same pre-chipped data as the `Train classification model` workflow, created by the `Create chips for model training` workflow, so it should be run on datasets that were held out from training.
+
+### Steps
+The workflow completes the following steps for each dataset in parallel.
+- **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
+- **Prediction**: Classify every chip with the model, using `MMPretrain` on a GPU node.
+- **Aggregation**: For each tree, take the most common prediction across all of its chips, breaking ties randomly. The result is added to the matched crowns as `species_prediction`.
+- **Evaluation**: Compare each tree's predicted class with its field reference class (`ATTRIBUTE_TO_EVALUATE`). The trees are filtered first, matching the filtering used in training:
+  - The reference values are remapped with `CLASS_REMAPPING_FILE`, and trees whose value is not in the remapping are dropped.
+  - If `FILTER_DEAD_TREES` is `"true"`, trees not predicted as `Live` are dropped.
+  - Trees that were not visible in any chip have no prediction and are dropped.
+
+  Precision, recall and F1 are computed per class with `compare_field_drone_attributes` from [tree-registration-and-matching](https://github.com/open-forest-observatory/tree-registration-and-matching), along with overall accuracy and the macro and weighted averages.
+- **Cleanup**: Delete the downloaded chips and per-chip predictions. The evaluation results are kept. If a dataset fails, its intermediate files are left in place for debugging.
+
+### Outputs
+For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow_name}/{dataset_id}/`. Nothing is uploaded to S3.
+- `{dataset_id}_tree-predictions.gpkg`: the matched crowns with the field attributes and the `species_prediction`, `species_prediction_frac_matching_mode` and `species_prediction_n_preds` columns. This file is written before any filtering, so it contains every matched tree.
+- `{dataset_id}_species-metrics.json`: the evaluation results, with the following keys:
+  - `classification_report`: the output of `sklearn.metrics.classification_report`.
+  - `tree_counts`: the number of trees removed by each filter, and the number evaluated.
+  - `unmapped_reference_values`: included in `tree_counts` when a remapping file is used. It gives the count of each dropped reference value.
+  - The settings used: `reference_attribute`, `class_remap_file` and `filter_dead_trees`.
+- `{dataset_id}_confusion-matrix.png`: confusion matrix of the reference (rows) against predicted (columns) classes.
+
+### Parameters
+
+- **`DATASETS_FILE`** (required): Path to a file on the mounted volume listing the datasets to evaluate. This should be a text file with two columns (comma-separated; no column headers). The first column is the drone mission ID, either `<drone_mission_id>` or `<drone_mission_id_nadir>_<drone_mission_id_oblique>` for paired missions. The second is the ID of the plot it was paired with. For example, `000004_000005, 0010` evaluates the dataset stored on S3 as `000004_000005_0010`.
+
+- **`MODEL_PATH`** (required): Path to the trained `MMPretrain` model weights (`.pth`) on the mounted volume.
+
+- **`MODEL_CONFIG_PATH`** (required): Path to the `MMPretrain` config file that matches `MODEL_PATH`, for example the config saved alongside the model by the training workflow.
+
+- **`RESULTS_FOLDER`** (default: `"/data/argo-output/species-model-eval"`): Base directory for the evaluation results. Results are saved under `RESULTS_FOLDER/<workflow-name>/<dataset-id>/`.
+
+- **`CLASS_REMAPPING_FILE`** (default: `""`): A `.json` file mapping reference attribute values to the class names the model predicts, in the same format as for training. This should normally be the file the model was trained with. Trees whose attribute value is not a key are dropped. If not provided (empty string), the reference values are compared to the predictions as-is.
+
+- **`ATTRIBUTE_TO_EVALUATE`** (default: `"species_code"`): The column of the per-tree metadata to use as the reference class.
+
+- **`FILTER_DEAD_TREES`** (default: `"true"`): Whether to exclude trees predicted as dead from the evaluation. Any value other than `"true"` (case-sensitive) is treated as false.
+
+- **`MISSION_TYPE`** (default: `"all"`): Which imagery to use. Options are `"all"`, `"nadir"`, or `"oblique"`. Only applies to paired datasets; all data is used for single-mission datasets.
+
+- **`TRAINING_DATA_PATH_S3`** (default: `"ofo-public/drone/training-data_01"`): S3 path where the chipped data is stored. Should include the bucket name and no trailing slash.
+
+- **`TEMP_FOLDER`** (default: `"/data/argo-output/temp-dir"`): Base directory for temporary products. Temp outputs for a dataset are saved under `TEMP_FOLDER/<workflow-name>/<dataset-id>/` and deleted once its evaluation succeeds.
+
+- **`OFO_ARGO_UTILS_IMAGE_TAG`**, **`MMPRETRAIN_IMAGE_TAG`**, **`TCF_IMAGE_TAG`**, **`TRAM_IMAGE_TAG`** (default: `"main"`): Version tags for the argo-workflow-utils (download and cleanup), mmpretrain (prediction), tree-classification-framework (aggregation) and tree-registration-and-matching (evaluation) Docker images.
 
 # Segmenent under canopy meshes
 

@@ -74,6 +74,10 @@ spec:
         value: "main"
       - name: CV_UTILS_IMAGE_TAG
         value: "main"
+      - name: MMPRETRAIN_IMAGE_TAG
+        value: "main"
+      - name: TCF_IMAGE_TAG
+        value: "main"
       - name: DETECTED_TREES_SUBFOLDER
         value: "detected-trees_0001"
 
@@ -571,8 +575,8 @@ spec:
           - name: output-path
       # Disable workflow-level non-GPU affinity; let GPU resource request handle node selection
       affinity: {}
-      script:
-        image: waikatodatamining/mmpretrain:1.2.0_cuda11.1
+      container:
+        image: ghcr.io/open-forest-observatory/mmpretrain:{{workflow.parameters.MMPRETRAIN_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -581,43 +585,17 @@ spec:
             nvidia.com/gpu: 1
           limits:
             nvidia.com/gpu: 1
-        command: ["python"]
-        source: |
-          import json
-          from pathlib import Path
+        command: [
+          "python",
+          "/app/tools/predict.py",
+          "{{inputs.parameters.chips-folder}}",
+          "{{inputs.parameters.config-path}}",
+          "{{inputs.parameters.model-path}}",
+          "{{inputs.parameters.output-path}}",
+        ]
 
-          from mmpretrain.apis import ImageClassificationInferencer
-
-          input_folder = Path("{{inputs.parameters.chips-folder}}")
-          config_path = "{{inputs.parameters.config-path}}"
-          model_path = "{{inputs.parameters.model-path}}"
-          output_path = Path("{{inputs.parameters.output-path}}")
-
-          # Listing input files
-          input_files = [
-              str(f)
-              for f in Path(input_folder).rglob("*")
-              if f.suffix.lower() in [".jpg", ".jpeg", ".png"]
-          ]
-          print(f"Running on {len(input_files)} files")
-
-          # Setting up the model
-          inferencer = ImageClassificationInferencer(model=config_path, pretrained=model_path, device="cuda")
-
-          # Run inference. This is the slow step.
-          results = inferencer(input_files, batch_size=128)
-
-          # Extract predicted classes
-          pred_labels = [r["pred_class"] for r in results]
-
-          # Build a dict from filename to predicted class
-          results_per_file = {str(k): v for k, v in zip(input_files, pred_labels)}
-
-          # Write out results
-          output_path.parent.mkdir(exist_ok=True, parents=True)
-          with open(output_path, "w") as file_h:
-              json.dump(results_per_file, file_h)
-
+    # Assign per-chip predictions to trees via majority vote, adding the predicted class to both the
+    # tree crowns and the tree tops.
     - name: assign-predictions-to-trees
       inputs:
         parameters:
@@ -627,8 +605,8 @@ spec:
           - name: column-name
           - name: output-tree-crowns-file
           - name: output-tree-tops-file
-      script:
-        image: uhoosborne/geopandas@sha256:42bdd13882321a2647668446dae9ee1a8d76f2ac95aa8c3cb4e8eacadd5070d9
+      container:
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -638,88 +616,20 @@ spec:
             memory: "2Gi"
           limits:
             memory: "4Gi"
-        command: ["python"]
-        source: |
-          import json
-          import geopandas as gpd
-          import pandas as pd
-          import numpy as np
-          from pathlib import Path
+        command: [
+          "python",
+          "/app/tree_classification_framework/assign_predictions_to_trees.py",
+          "{{inputs.parameters.image-level-predictions-file}}",
+          "{{inputs.parameters.column-name}}",
+          "{{inputs.parameters.input-tree-crowns-file}}",
+          "{{inputs.parameters.output-tree-crowns-file}}",
+          "--input-tree-tops-file",
+          "{{inputs.parameters.input-tree-tops-file}}",
+          "--output-tree-tops-file",
+          "{{inputs.parameters.output-tree-tops-file}}",
+        ]
 
-          # Parse inputs
-          column_name = "{{inputs.parameters.column-name}}"
-          image_level_predictions_file = "{{inputs.parameters.image-level-predictions-file}}"
-          input_tree_crowns_path = Path("{{inputs.parameters.input-tree-crowns-file}}")
-          input_tree_tops_path = Path("{{inputs.parameters.input-tree-tops-file}}")
-          output_tree_crowns_path = Path("{{inputs.parameters.output-tree-crowns-file}}")
-          output_tree_tops_path = Path("{{inputs.parameters.output-tree-tops-file}}")
-
-          # Open the prediction results
-          with open(image_level_predictions_file, "r") as f:
-              preds = json.load(f)
-
-          input_files = list(preds.keys())
-          labels = list(preds.values())
-
-          tree_IDs = [Path(f).stem for f in input_files]
-
-          preds_df = pd.DataFrame({"tree_ID": tree_IDs, column_name: labels})
-
-          def fair_mode(series):
-              """Tie break randomly if there two or more options"""
-              modes = series.mode()
-              mode = np.random.choice(modes)
-
-              n_preds = len(series)
-
-              frac_matching = (series == mode).sum() / n_preds
-              return pd.Series(
-                {
-                  column_name: mode,
-                  f"{column_name}_frac_matching_mode": frac_matching,
-                  f"{column_name}_n_preds": n_preds,
-                }
-              )
-
-          # Determine most commonly predicted class per tree ID
-          grouped = preds_df.groupby(["tree_ID"]).apply(
-              lambda x: fair_mode(x[column_name]), include_groups=False
-          )
-          grouped = grouped.reset_index().rename(columns={"tree_ID": "unique_ID"})
-
-          # Add the predicted attributes to the detected crowns and tree tops
-          ## Crowns
-          detected_tree_crowns = gpd.read_file(input_tree_crowns_path)
-          detected_tree_crowns["unique_ID"] = detected_tree_crowns["unique_ID"].astype(str)
-          detected_tree_crowns = detected_tree_crowns.merge(grouped, on="unique_ID", how="left")
-
-          ## Tree tops
-          detected_tree_tops = gpd.read_file(input_tree_tops_path)
-          # Ensure the unique_ID column is a string type
-          detected_tree_tops["unique_ID"] = detected_tree_tops["unique_ID"].astype(str)
-
-          # Build the mapping from tree crown ID to tree top ID
-          crown_to_tree_top_mapping = {
-              k: v
-              for k, v in zip(
-                  detected_tree_crowns["unique_ID"].tolist(),
-                  detected_tree_crowns["treetop_unique_ID"].tolist(),
-              )
-          }
-          # Remap the unique_ID attribute to represent tree top IDs rather than crown IDs
-          grouped.unique_ID = grouped.unique_ID.replace(crown_to_tree_top_mapping)
-          # Merge the predictions into the tree tops
-          detected_tree_tops = detected_tree_tops.merge(grouped, on="unique_ID", how="left")
-
-          # create output folders
-          output_tree_crowns_path.parent.mkdir(parents=True, exist_ok=True)
-          output_tree_tops_path.parent.mkdir(parents=True, exist_ok=True)
-
-          # Save out
-          detected_tree_crowns.to_file(output_tree_crowns_path)
-          detected_tree_tops.to_file(output_tree_tops_path)
-
-    # --------- RCLONE UPLOAD ---------
+    # --------- UPLOAD ---------
     # Uploads the two final output files to S3, then cleans up the local dataset directory.
     - name: rclone-upload-template
       inputs:
@@ -728,31 +638,20 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: rclone/rclone:latest
+        image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
-        command: ["/bin/sh", "-lc"]
+        command: ["python3", "/app/upload_to_s3.py"]
         args:
-          - |
-            set -euo pipefail
-            DATASET_DIR="{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}"
-            SRC="$DATASET_DIR/"
-            DST="s3:{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.DETECTED_TREES_SUBFOLDER}}"
-
-            echo "[rclone] Uploading selected files from $SRC -> $DST"
-            rclone copy "$SRC" "$DST" \
-              --include "{{inputs.parameters.dataset-name}}_detected-tree-tops_classified.gpkg" \
-              --include "{{inputs.parameters.dataset-name}}_detected-tree-crowns_classified.gpkg" \
-              --transfers 8 --checkers 8 --retries 5 --retries-sleep=15s \
-              --s3-upload-cutoff 200Mi --s3-chunk-size 100Mi --s3-upload-concurrency 4 \
-              --stats 15s --stats-log-level NOTICE
-
-            echo "[rclone] Upload successful for {{inputs.parameters.dataset-name}}"
-
-            echo "[cleanup] Removing local dataset directory: $DATASET_DIR"
-            rm -rf "$DATASET_DIR"
-            echo "[cleanup] Done"
+          - "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}"
+          - "{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.dataset-name}}/{{workflow.parameters.PHOTOGRAMMETRY_SUBFOLDER}}/{{workflow.parameters.DETECTED_TREES_SUBFOLDER}}"
+          - "--include"
+          - "{{inputs.parameters.dataset-name}}_detected-tree-tops_classified.gpkg"
+          - "--include"
+          - "{{inputs.parameters.dataset-name}}_detected-tree-crowns_classified.gpkg"
+          - "--cleanup-dir"
+          - "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-name}}"
         resources:
           requests:
             cpu: 500m
@@ -760,24 +659,22 @@ spec:
           limits:
             memory: "1Gi"
         env:
-          - name: RCLONE_CONFIG_S3_TYPE
-            value: "s3"
-          - name: RCLONE_CONFIG_S3_PROVIDER
+          - name: S3_PROVIDER
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: provider
-          - name: RCLONE_CONFIG_S3_ENDPOINT
+          - name: S3_ENDPOINT
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: endpoint
-          - name: RCLONE_CONFIG_S3_ACCESS_KEY_ID
+          - name: S3_ACCESS_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: access_key
-          - name: RCLONE_CONFIG_S3_SECRET_ACCESS_KEY
+          - name: S3_SECRET_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
