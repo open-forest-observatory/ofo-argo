@@ -1,0 +1,561 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: evaluate-classification-model-
+spec:
+  entrypoint: main
+  # Max concurrent datasets to process in parallel. Edit this value directly to change.
+  # (Argo doesn't support parameter substitution for integer fields like parallelism)
+  parallelism: 18
+
+  # Set imagePullPolicy for all containers in the workflow
+  podSpecPatch: |
+    containers:
+      - name: main
+        imagePullPolicy: Always
+
+  # Affinity rules for workflow pods:
+  # 1. nodeAffinity: Schedule on non-GPU nodes by default (GPU tasks override with affinity: {})
+  # 2. podAffinity: Prefer nodes with other running workflow pods to minimize autoscaler evictions
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: nvidia.com/gpu.present
+                operator: DoesNotExist
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchExpressions:
+                - key: workflows.argoproj.io/completed
+                  operator: In
+                  values:
+                    - "false"
+            topologyKey: kubernetes.io/hostname
+
+  arguments:
+    # For documentation, see the sibling README.md file
+    parameters:
+      # Newline-separated file with comma-separated "<drone_mission_id(s)>, <plot_id>" lines, e.g.
+      # "000004_000005, 0010". The dataset on S3 is named "<drone_mission_id(s)>_<plot_id>".
+      - name: DATASETS_FILE
+      # The trained MMPretrain model weights (.pth) and config (.py) on the mounted volume
+      - name: MODEL_PATH
+      - name: MODEL_CONFIG_PATH
+      # Per-dataset evaluation results are written to RESULTS_FOLDER/{{workflow.name}}/<dataset-id>/
+      - name: RESULTS_FOLDER
+        value: "/data/argo-output/species-model-eval"
+      # JSON file mapping reference attribute values to the class names the model predicts. Trees
+      # whose attribute value is not a key are dropped. If empty, attribute values are used as-is.
+      - name: CLASS_REMAPPING_FILE
+        value: ""
+      - name: ATTRIBUTE_TO_EVALUATE
+        value: "species_code"
+      - name: FILTER_DEAD_TREES
+        value: "true"
+      - name: MISSION_TYPE
+        value: "all"
+      - name: TRAINING_DATA_PATH_S3
+        value: "ofo-public/drone/training-data_01"
+      - name: TEMP_FOLDER
+        value: "/data/argo-output/temp-dir"
+      - name: OFO_ARGO_UTILS_IMAGE_TAG
+        value: "main"
+      - name: MMPRETRAIN_IMAGE_TAG
+        value: "main"
+      - name: TCF_IMAGE_TAG
+        value: "main"
+      - name: TRAM_IMAGE_TAG
+        value: "main"
+
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: ceph-share-rw-pvc2
+    # This is required for the pytorch dataloader shared memory
+    - name: dshm
+      emptyDir:
+        medium: Memory
+        sizeLimit: "16Gi"
+
+  templates:
+    # The 'main' template reads the datasets file and fans out to process each dataset in parallel.
+    - name: main
+      steps:
+        - - name: determine-datasets
+            template: determine-datasets
+            arguments:
+              parameters:
+                - name: datasets-file
+                  value: "{{workflow.parameters.DATASETS_FILE}}"
+                - name: mission-type
+                  value: "{{workflow.parameters.MISSION_TYPE}}"
+        - - name: process-datasets
+            template: process-dataset-workflow
+            arguments:
+              parameters:
+                - name: dataset-id
+                  value: "{{item.dataset-id}}"
+                - name: temp-dir
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{item.dataset-id}}"
+                - name: results-dir
+                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{item.dataset-id}}"
+            withParam: "{{steps.determine-datasets.outputs.result}}"
+
+    - name: process-dataset-workflow
+      inputs:
+        parameters:
+          # "<drone_mission_id(s)>_<plot_id>", the name of the dataset's folder on S3
+          - name: dataset-id
+          # All intermediate files for this dataset are written under this folder, which is deleted
+          # by the cleanup step
+          - name: temp-dir
+          # The evaluation results for this dataset are written under this folder and retained
+          - name: results-dir
+      dag:
+        # failFast=false ensures other datasets continue if this one fails
+        failFast: false
+        tasks:
+          - name: download-data
+            template: download-data
+            arguments:
+              parameters:
+                - name: dataset-id
+                  value: "{{inputs.parameters.dataset-id}}"
+                - name: chips-dir
+                  value: "{{inputs.parameters.temp-dir}}/chips"
+                - name: metadata-file
+                  value: "{{inputs.parameters.temp-dir}}/matched-trees.gpkg"
+                - name: s3-folder
+                  value: "{{workflow.parameters.TRAINING_DATA_PATH_S3}}"
+                - name: mission-type
+                  value: "{{workflow.parameters.MISSION_TYPE}}"
+          - name: classify-chips
+            template: classify-chips
+            depends: "download-data.Succeeded"
+            arguments:
+              parameters:
+                - name: chips-folder
+                  value: "{{tasks.download-data.outputs.parameters.chips-dir}}"
+                - name: model-path
+                  value: "{{workflow.parameters.MODEL_PATH}}"
+                - name: config-path
+                  value: "{{workflow.parameters.MODEL_CONFIG_PATH}}"
+                - name: output-path
+                  value: "{{inputs.parameters.temp-dir}}/chip-predictions.json"
+          - name: assign-predictions-to-trees
+            template: assign-predictions-to-trees
+            depends: "classify-chips.Succeeded"
+            arguments:
+              parameters:
+                - name: image-level-predictions-file
+                  value: "{{tasks.classify-chips.outputs.parameters.output-path}}"
+                - name: input-crowns-file
+                  value: "{{tasks.download-data.outputs.parameters.metadata-file}}"
+                - name: output-crowns-file
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_tree-predictions.gpkg"
+          - name: evaluate-predictions
+            template: evaluate-predictions
+            depends: "assign-predictions-to-trees.Succeeded"
+            arguments:
+              parameters:
+                - name: dataset-id
+                  value: "{{inputs.parameters.dataset-id}}"
+                - name: tree-predictions-file
+                  value: "{{tasks.assign-predictions-to-trees.outputs.parameters.output-crowns-file}}"
+                - name: image-level-predictions-file
+                  value: "{{tasks.classify-chips.outputs.parameters.output-path}}"
+                - name: metrics-file
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_species-metrics.json"
+                - name: confusion-matrix-file
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_confusion-matrix.png"
+                - name: reference-attribute
+                  value: "{{workflow.parameters.ATTRIBUTE_TO_EVALUATE}}"
+                - name: class-remap-file
+                  value: "{{workflow.parameters.CLASS_REMAPPING_FILE}}"
+                - name: filter-dead-trees
+                  value: "{{workflow.parameters.FILTER_DEAD_TREES}}"
+          - name: cleanup
+            template: cleanup
+            depends: "evaluate-predictions.Succeeded"
+            arguments:
+              parameters:
+                - name: dir-to-remove
+                  value: "{{inputs.parameters.temp-dir}}"
+
+## Definitions of individual step templates
+
+    # Parse the newline-separated "<drone_mission_id(s)>, <plot_id>" lines into a JSON list of
+    # {"dataset-id": "<drone_mission_id(s)>_<plot_id>"}. The MISSION_TYPE is validated here so an
+    # invalid value fails once before any downloads start.
+    - name: determine-datasets
+      inputs:
+        parameters:
+          - name: datasets-file
+          # One of "all", "nadir" or "oblique"
+          - name: mission-type
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      script:
+        image: python:3.9
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        command: ["python3"]
+        source: |
+          import csv
+          import json
+          import sys
+
+          datasets_file = "{{inputs.parameters.datasets-file}}"
+          mission_type = "{{inputs.parameters.mission-type}}"
+
+          if mission_type not in ["all", "nadir", "oblique"]:
+              raise ValueError(f"Invalid mission type: {mission_type}")
+
+          with open(datasets_file, "r") as f:
+              split_lines = csv.reader(f.readlines())
+
+          output_dicts = []
+          for split_line in split_lines:
+              split_line = [x.strip() for x in split_line]
+              if not any(split_line):
+                  # Skip blank lines (e.g. a trailing newline in the datasets file)
+                  continue
+              if len(split_line) != 2:
+                  raise ValueError(f"Expected '<drone_mission_id(s)>, <plot_id>' but got: {split_line}")
+              drone_id, plot_id = split_line
+              output_dicts.append({"dataset-id": f"{drone_id}_{plot_id}"})
+
+          json.dump(output_dicts, sys.stdout)
+
+    # Download the chips and the per-tree metadata, which links each drone tree ID (the chip
+    # filename) to the attributes of the matched field tree.
+    - name: download-data
+      inputs:
+        parameters:
+          - name: dataset-id
+          - name: chips-dir
+          - name: metadata-file
+          # S3 folder containing one subfolder per dataset, starting with the bucket name
+          - name: s3-folder
+          # One of "all", "nadir" or "oblique"
+          - name: mission-type
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: chips-dir
+            value: "{{inputs.parameters.chips-dir}}"
+          - name: metadata-file
+            value: "{{inputs.parameters.metadata-file}}"
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      container:
+        image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        resources:
+          requests:
+            cpu: 1
+            memory: "2Gi"
+          limits:
+            memory: "4Gi"
+        command: ["python3", "-m", "download_chipped_dataset"]
+        args:
+          - "--s3-folder"
+          - "{{inputs.parameters.s3-folder}}"
+          - "--dataset-id"
+          - "{{inputs.parameters.dataset-id}}"
+          - "--chips-dir"
+          - "{{inputs.parameters.chips-dir}}"
+          - "--metadata-file"
+          - "{{inputs.parameters.metadata-file}}"
+          - "--mission-type"
+          - "{{inputs.parameters.mission-type}}"
+        env:
+          - name: S3_PROVIDER
+            valueFrom:
+              secretKeyRef:
+                name: s3-credentials
+                key: provider
+          - name: S3_ENDPOINT
+            valueFrom:
+              secretKeyRef:
+                name: s3-credentials
+                key: endpoint
+          - name: S3_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: s3-credentials
+                key: access_key
+          - name: S3_SECRET_KEY
+            valueFrom:
+              secretKeyRef:
+                name: s3-credentials
+                key: secret_key
+
+    # Predict one class per chip, written as a .json mapping each chip path to its class
+    - name: classify-chips
+      inputs:
+        parameters:
+          - name: chips-folder
+          - name: model-path
+          - name: config-path
+          - name: output-path
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: output-path
+            value: "{{inputs.parameters.output-path}}"
+      # Disable workflow-level non-GPU affinity; let GPU resource request handle node selection
+      affinity: {}
+      container:
+        image: ghcr.io/open-forest-observatory/mmpretrain:{{workflow.parameters.MMPRETRAIN_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+          - name: dshm
+            mountPath: /dev/shm
+        resources:
+          requests:
+            nvidia.com/gpu: 1
+          limits:
+            nvidia.com/gpu: 1
+        command: [
+          "python",
+          "/app/tools/predict.py",
+          "{{inputs.parameters.chips-folder}}",
+          "{{inputs.parameters.config-path}}",
+          "{{inputs.parameters.model-path}}",
+          "{{inputs.parameters.output-path}}",
+        ]
+
+    # Aggregate the per-chip predictions to one prediction per tree via majority vote. The
+    # predictions are added to the matched crowns, so each crown has both the field reference
+    # attributes and the predicted class.
+    - name: assign-predictions-to-trees
+      inputs:
+        parameters:
+          - name: image-level-predictions-file
+          - name: input-crowns-file
+          - name: output-crowns-file
+          - name: output-column-name
+            value: "species_prediction"
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: output-crowns-file
+            value: "{{inputs.parameters.output-crowns-file}}"
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      container:
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        resources:
+          requests:
+            cpu: 1
+            memory: "2Gi"
+          limits:
+            memory: "4Gi"
+        command: [
+          "python",
+          "-m",
+          "tree_classification_framework.assign_predictions_to_trees",
+          "{{inputs.parameters.image-level-predictions-file}}",
+          "{{inputs.parameters.output-column-name}}",
+          "{{inputs.parameters.input-crowns-file}}",
+          "{{inputs.parameters.output-crowns-file}}",
+        ]
+
+    # Compare the predicted class of each tree with the (remapped) field reference class. The same
+    # filtering as training is applied: trees whose reference value is not in the class remapping
+    # are dropped and, optionally, trees predicted as dead are dropped. Trees without any chips have
+    # no prediction and are also dropped. Writes the sklearn classification report and the number
+    # of trees removed by each filter as .json, plus a confusion matrix plot.
+    - name: evaluate-predictions
+      inputs:
+        parameters:
+          - name: dataset-id
+          - name: tree-predictions-file
+          # The per-chip predictions, used to check that every chip belongs to a matched tree
+          - name: image-level-predictions-file
+          - name: metrics-file
+          - name: confusion-matrix-file
+          # The column of the per-tree metadata to use as the reference class
+          - name: reference-attribute
+          # JSON file remapping reference values to class names, or "" to use the values as-is
+          - name: class-remap-file
+          # Trees not predicted as "Live" are dropped if this is "true"
+          - name: filter-dead-trees
+          - name: prediction-attribute
+            value: "species_prediction"
+          - name: live-dead-attribute
+            value: "live_dead_prediction"
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      script:
+        image: ghcr.io/open-forest-observatory/tree-registration-and-matching:{{workflow.parameters.TRAM_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        resources:
+          requests:
+            cpu: 1
+            memory: "2Gi"
+          limits:
+            memory: "4Gi"
+        env:
+          # Render plots without a display
+          - name: MPLBACKEND
+            value: "Agg"
+        command: ["python"]
+        source: |
+          import json
+          from pathlib import Path
+
+          import geopandas as gpd
+
+          from tree_registration_and_matching.eval import compare_field_drone_attributes
+
+          dataset_id = "{{inputs.parameters.dataset-id}}"
+          tree_predictions_file = Path("{{inputs.parameters.tree-predictions-file}}")
+          image_level_predictions_file = Path("{{inputs.parameters.image-level-predictions-file}}")
+          metrics_file = Path("{{inputs.parameters.metrics-file}}")
+          confusion_matrix_file = Path("{{inputs.parameters.confusion-matrix-file}}")
+          reference_attribute = "{{inputs.parameters.reference-attribute}}"
+          prediction_attribute = "{{inputs.parameters.prediction-attribute}}"
+          live_dead_attribute = "{{inputs.parameters.live-dead-attribute}}"
+          class_remap_file = "{{inputs.parameters.class-remap-file}}"
+          filter_dead_trees = "{{inputs.parameters.filter-dead-trees}}" == "true"
+
+          # Name of the column holding the reference class after remapping
+          REFERENCE_CLASS = "reference_class"
+
+          trees = gpd.read_file(tree_predictions_file)
+
+          required_columns = ["unique_ID", reference_attribute, prediction_attribute]
+          if filter_dead_trees:
+              required_columns.append(live_dead_attribute)
+          missing_columns = [c for c in required_columns if c not in trees.columns]
+          if missing_columns:
+              raise ValueError(
+                  f"Columns {missing_columns} not found in {tree_predictions_file}; "
+                  f"available columns: {list(trees.columns)}"
+              )
+
+          # Every chip should correspond to a matched tree, since the chips were generated from the
+          # matched crowns. Predictions for any other chip would be silently discarded when they are
+          # aggregated to trees, so this indicates a problem with the input data.
+          with open(image_level_predictions_file, "r") as f:
+              chip_tree_IDs = {Path(chip_path).stem for chip_path in json.load(f).keys()}
+          unmatched_chip_tree_IDs = chip_tree_IDs - set(trees["unique_ID"].astype(str))
+          if unmatched_chip_tree_IDs:
+              raise ValueError(
+                  f"[{dataset_id}] Chips were found for {len(unmatched_chip_tree_IDs)} tree IDs which "
+                  f"are not in the matched trees: {sorted(unmatched_chip_tree_IDs)}"
+              )
+
+          # Track how many trees are removed by each filtering step
+          tree_counts = {"n_matched_trees": len(trees)}
+
+          # Every matched tree should have a reference value, so a missing one indicates a problem
+          # with the input data
+          missing_reference = trees[reference_attribute].isna()
+          if missing_reference.any():
+              raise ValueError(
+                  f"[{dataset_id}] {missing_reference.sum()} of {len(trees)} trees have no value for "
+                  f"the reference attribute '{reference_attribute}'. Tree unique_IDs: "
+                  f"{trees.loc[missing_reference, 'unique_ID'].tolist()}"
+              )
+          trees = trees.copy()
+          trees[REFERENCE_CLASS] = trees[reference_attribute].astype(str)
+
+          # Remap the reference values to the class names, dropping any that are not in the
+          # remapping. This uses the same semantics as reorganize_chips.py from training.
+          if class_remap_file:
+              with open(class_remap_file, "r") as f:
+                  class_remapping = {str(k): str(v) for k, v in json.load(f).items()}
+              unmapped = ~trees[REFERENCE_CLASS].isin(class_remapping.keys())
+              tree_counts["n_dropped_unmapped_class"] = int(unmapped.sum())
+              tree_counts["unmapped_reference_values"] = (
+                  trees.loc[unmapped, REFERENCE_CLASS].value_counts().to_dict()
+              )
+              trees = trees[~unmapped].copy()
+              trees[REFERENCE_CLASS] = trees[REFERENCE_CLASS].map(class_remapping)
+
+          # Drop trees predicted as dead. Anything other than the literal "Live" is dropped, which
+          # matches the filtering used in training.
+          if filter_dead_trees:
+              not_live = trees[live_dead_attribute] != "Live"
+              tree_counts["n_dropped_dead"] = int(not_live.sum())
+              trees = trees[~not_live]
+
+          # Drop trees which were not observed in any chip and therefore have no prediction
+          missing_prediction = trees[prediction_attribute].isna()
+          tree_counts["n_dropped_no_prediction"] = int(missing_prediction.sum())
+          tree_counts["no_prediction_unique_IDs"] = (
+              trees.loc[missing_prediction, "unique_ID"].astype(str).tolist()
+          )
+          trees = trees[~missing_prediction].copy()
+          trees[prediction_attribute] = trees[prediction_attribute].astype(str)
+
+          tree_counts["n_evaluated_trees"] = len(trees)
+          print(f"[{dataset_id}] Tree counts: {json.dumps(tree_counts, indent=2)}")
+          if len(trees) == 0:
+              raise ValueError(f"[{dataset_id}] No trees remain to evaluate after filtering")
+
+          # The reference and predicted classes are both columns of the same rows, so every row is
+          # its own match
+          trees = trees.reset_index(drop=True)
+          indices = trees.index.to_numpy()
+          classification_report = compare_field_drone_attributes(
+              field_trees=trees,
+              drone_trees=trees,
+              matched_field_trees_indices=indices,
+              matched_drone_trees_indices=indices,
+              field_trees_attribute=REFERENCE_CLASS,
+              drone_trees_attribute=prediction_attribute,
+              categorical=True,
+              vis_savefile=confusion_matrix_file,
+          )
+          print(f"[{dataset_id}] Classification report: {json.dumps(classification_report, indent=2, default=str)}")
+
+          metrics = {
+              "dataset_id": dataset_id,
+              "reference_attribute": reference_attribute,
+              "class_remap_file": class_remap_file,
+              "filter_dead_trees": filter_dead_trees,
+              "tree_counts": tree_counts,
+              "classification_report": classification_report,
+          }
+          metrics_file.parent.mkdir(parents=True, exist_ok=True)
+          with open(metrics_file, "w") as f:
+              # Convert any numpy scalars to native python types
+              json.dump(metrics, f, indent=2, default=lambda x: x.item() if hasattr(x, "item") else str(x))
+
+    # Remove the downloaded chips and other intermediate files for one dataset. The evaluation
+    # results are written to RESULTS_FOLDER and are retained.
+    - name: cleanup
+      inputs:
+        parameters:
+          - name: dir-to-remove
+      nodeSelector:
+        feature.node.kubernetes.io/workload-type: cpu
+      container:
+        image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
+        volumeMounts:
+          - name: data
+            mountPath: /data
+        resources:
+          requests:
+            cpu: 100m
+            memory: "128Mi"
+          limits:
+            memory: "256Mi"
+        command: ["rm", "-rf", "{{inputs.parameters.dir-to-remove}}"]
