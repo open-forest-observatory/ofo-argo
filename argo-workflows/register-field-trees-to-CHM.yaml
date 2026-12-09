@@ -243,6 +243,8 @@ spec:
 
 ## Definitions of individual steps (templates)
     # Parses a .csv with drone_mission_id, plot_id, photogrammetry_id columns (no header)
+    # If multiple rows duplicate a drone_mission_id-plot_id pair with different photogrammetry IDs,
+    # this step will fail.
     # Returns a json list of dicts with "plot-id", "mission-id" and "photogrammetry-id" keys
     - name: determine-datasets
       inputs:
