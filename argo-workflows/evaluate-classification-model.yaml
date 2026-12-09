@@ -99,6 +99,10 @@ spec:
               parameters:
                 - name: dataset-id
                   value: "{{item.dataset-id}}"
+                - name: temp-dir
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{item.dataset-id}}"
+                - name: results-dir
+                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{item.dataset-id}}"
             withParam: "{{steps.determine-datasets.outputs.result}}"
 
     - name: process-dataset-workflow
@@ -106,6 +110,11 @@ spec:
         parameters:
           # "<drone_mission_id(s)>_<plot_id>", the name of the dataset's folder on S3
           - name: dataset-id
+          # All intermediate files for this dataset are written under this folder, which is deleted
+          # by the cleanup step
+          - name: temp-dir
+          # The evaluation results for this dataset are written under this folder and retained
+          - name: results-dir
       dag:
         # failFast=false ensures other datasets continue if this one fails
         failFast: false
@@ -117,9 +126,9 @@ spec:
                 - name: dataset-id
                   value: "{{inputs.parameters.dataset-id}}"
                 - name: chips-dir
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/chips"
+                  value: "{{inputs.parameters.temp-dir}}/chips"
                 - name: metadata-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/matched-trees.gpkg"
+                  value: "{{inputs.parameters.temp-dir}}/matched-trees.gpkg"
                 - name: s3-folder
                   value: "{{workflow.parameters.TRAINING_DATA_PATH_S3}}"
                 - name: mission-type
@@ -130,24 +139,24 @@ spec:
             arguments:
               parameters:
                 - name: chips-folder
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/chips"
+                  value: "{{tasks.download-data.outputs.parameters.chips-dir}}"
                 - name: model-path
                   value: "{{workflow.parameters.MODEL_PATH}}"
                 - name: config-path
                   value: "{{workflow.parameters.MODEL_CONFIG_PATH}}"
                 - name: output-path
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/chip-predictions.json"
+                  value: "{{inputs.parameters.temp-dir}}/chip-predictions.json"
           - name: assign-predictions-to-trees
             template: assign-predictions-to-trees
             depends: "classify-chips.Succeeded"
             arguments:
               parameters:
                 - name: image-level-predictions-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/chip-predictions.json"
+                  value: "{{tasks.classify-chips.outputs.parameters.output-path}}"
                 - name: input-crowns-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/matched-trees.gpkg"
+                  value: "{{tasks.download-data.outputs.parameters.metadata-file}}"
                 - name: output-crowns-file
-                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/{{inputs.parameters.dataset-id}}_tree-predictions.gpkg"
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_tree-predictions.gpkg"
           - name: evaluate-predictions
             template: evaluate-predictions
             depends: "assign-predictions-to-trees.Succeeded"
@@ -156,11 +165,11 @@ spec:
                 - name: dataset-id
                   value: "{{inputs.parameters.dataset-id}}"
                 - name: tree-predictions-file
-                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/{{inputs.parameters.dataset-id}}_tree-predictions.gpkg"
+                  value: "{{tasks.assign-predictions-to-trees.outputs.parameters.output-crowns-file}}"
                 - name: metrics-file
-                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/{{inputs.parameters.dataset-id}}_species-metrics.json"
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_species-metrics.json"
                 - name: confusion-matrix-file
-                  value: "{{workflow.parameters.RESULTS_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}/{{inputs.parameters.dataset-id}}_confusion-matrix.png"
+                  value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_confusion-matrix.png"
                 - name: reference-attribute
                   value: "{{workflow.parameters.ATTRIBUTE_TO_EVALUATE}}"
                 - name: class-remap-file
@@ -173,7 +182,7 @@ spec:
             arguments:
               parameters:
                 - name: dir-to-remove
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.dataset-id}}"
+                  value: "{{inputs.parameters.temp-dir}}"
 
 ## Definitions of individual step templates
 
@@ -233,6 +242,14 @@ spec:
           - name: s3-folder
           # One of "all", "nadir" or "oblique"
           - name: mission-type
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: chips-dir
+            value: "{{inputs.parameters.chips-dir}}"
+          - name: metadata-file
+            value: "{{inputs.parameters.metadata-file}}"
+      nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
         image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
@@ -287,6 +304,11 @@ spec:
           - name: model-path
           - name: config-path
           - name: output-path
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: output-path
+            value: "{{inputs.parameters.output-path}}"
       # Disable workflow-level non-GPU affinity; let GPU resource request handle node selection
       affinity: {}
       container:
@@ -321,6 +343,11 @@ spec:
           - name: output-crowns-file
           - name: output-column-name
             value: "species_prediction"
+      # Pass on the input paths so downstream steps do not need to reconstruct them
+      outputs:
+        parameters:
+          - name: output-crowns-file
+            value: "{{inputs.parameters.output-crowns-file}}"
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
