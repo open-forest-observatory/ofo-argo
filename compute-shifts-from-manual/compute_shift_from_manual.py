@@ -1,6 +1,7 @@
 """Collect the final per-pair shift files based on a manual review of the registration results.
 
-Takes the per-pair-data folder and a CSV with "Drone mission", "Ground plot", and "Status" columns.
+Takes the per-pair-data folder and a CSV with "Drone mission", "Ground plot", "Status", and
+"Photogrammetry ID" columns.
 Each row is matched to the subfolders of the input folder named
 <drone mission>-<ground plot, zero-padded to 4 digits>-*. Depending on the status:
     * Good: the automatically computed <*_shift.csv> in the subfolder is used directly
@@ -8,8 +9,9 @@ Each row is matched to the subfolders of the input folder named
       unshifted <*.gpkg> of the same stem. The shift between them is computed with
       compute_relative_translation.
     * No viable shift: a placeholder file is written. The format will be determined later.
-All shift files are written to the output folder as <drone mission>_<ground plot>_shift.csv, the
-same name as the automatically computed shift files.
+Rows with any other status are skipped with a warning. Each shift file is written to
+<output folder>/<drone mission>/<photogrammetry ID>/ground-reference-shifts/<drone mission>_<ground plot, zero-padded to 4 digits>_ground-reference-shift.csv
+which matches the layout of the ground-reference shifts on S3.
 """
 
 import argparse
@@ -66,6 +68,31 @@ def write_no_viable_shift_placeholder(output_file: Path) -> None:
 
 
 def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
+    """Write the final shift file for every reviewed drone-plot pair, based on its review status.
+
+    Each row of the status CSV is matched to the subfolders of per_pair_folder named
+    <drone mission>-<ground plot, zero-padded to 4 digits>-*. For each matching subfolder, a shift
+    file is written to
+    <output_folder>/<drone mission>/<photogrammetry ID>/ground-reference-shifts/<drone mission>_<ground plot>_ground-reference-shift.csv
+    The contents depend on the status:
+        * Good: a copy of the automatically computed *_shift.csv in the subfolder
+        * Manually shifted: the shift between the subfolder's *_shifted.gpkg and the unshifted
+          .gpkg of the same stem. A warning is raised if it matches the automatic shift, since the
+          shifted file may not have been manually edited.
+        * No viable shift: a placeholder with empty shift values
+    Rows with any other status are skipped with a warning.
+
+    Args:
+        per_pair_folder (Path): Folder with one subfolder of registration results per pair
+        status_csv (Path): CSV with "Drone mission", "Ground plot", "Status" and
+            "Photogrammetry ID" columns
+        output_folder (Path): Folder to write the shift files to. Created if it does not exist.
+
+    Raises:
+        FileNotFoundError: If no subfolder matches a row, or a subfolder does not contain exactly
+            one of the files needed for its status
+        ValueError: If two subfolders would write the same output file
+    """
     status_df = pd.read_csv(
         status_csv, dtype={"Drone mission": str, "Ground plot": int}
     )
