@@ -283,7 +283,7 @@ The workflow completes the following steps for each dataset in parallel.
 - **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
 - **Prediction**: Classify every chip with the model, using `MMPretrain` on a GPU node.
 - **Aggregation**: For each tree, take the most common prediction across all of its chips, breaking ties randomly. The result is added to the matched crowns as `species_prediction`.
-- **Evaluation**: Compare each tree's predicted class with its field reference class (`ATTRIBUTE_TO_EVALUATE`). Every matched tree must have a reference value; if any are missing, the step fails rather than dropping them. The trees are then filtered, matching the filtering used in training:
+- **Evaluation**: Compare each tree's predicted class with its field reference class (`ATTRIBUTE_TO_EVALUATE`). Every matched tree must have a reference value, and every chip must belong to a matched tree; otherwise the step fails rather than silently dropping data. The trees are then filtered, matching the filtering used in training:
   - The reference values are remapped with `CLASS_REMAPPING_FILE`, and trees whose value is not in the remapping are dropped.
   - If `FILTER_DEAD_TREES` is `"true"`, trees not predicted as `Live` are dropped.
   - Trees that were not visible in any chip have no prediction and are dropped.
@@ -298,6 +298,7 @@ For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow
   - `classification_report`: the output of `sklearn.metrics.classification_report`.
   - `tree_counts`: the number of trees removed by each filter, and the number evaluated.
   - `unmapped_reference_values`: included in `tree_counts` when a remapping file is used. It gives the count of each dropped reference value.
+  - `no_prediction_unique_IDs`: included in `tree_counts`. It lists the `unique_ID` of each tree dropped because it had no prediction.
   - The settings used: `reference_attribute`, `class_remap_file` and `filter_dead_trees`.
 - `{dataset_id}_confusion-matrix.png`: confusion matrix of the reference (rows) against predicted (columns) classes.
 

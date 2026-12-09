@@ -166,6 +166,8 @@ spec:
                   value: "{{inputs.parameters.dataset-id}}"
                 - name: tree-predictions-file
                   value: "{{tasks.assign-predictions-to-trees.outputs.parameters.output-crowns-file}}"
+                - name: image-level-predictions-file
+                  value: "{{tasks.classify-chips.outputs.parameters.output-path}}"
                 - name: metrics-file
                   value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_species-metrics.json"
                 - name: confusion-matrix-file
@@ -381,6 +383,8 @@ spec:
         parameters:
           - name: dataset-id
           - name: tree-predictions-file
+          # The per-chip predictions, used to check that every chip belongs to a matched tree
+          - name: image-level-predictions-file
           - name: metrics-file
           - name: confusion-matrix-file
           # The column of the per-tree metadata to use as the reference class
@@ -421,6 +425,7 @@ spec:
 
           dataset_id = "{{inputs.parameters.dataset-id}}"
           tree_predictions_file = Path("{{inputs.parameters.tree-predictions-file}}")
+          image_level_predictions_file = Path("{{inputs.parameters.image-level-predictions-file}}")
           metrics_file = Path("{{inputs.parameters.metrics-file}}")
           confusion_matrix_file = Path("{{inputs.parameters.confusion-matrix-file}}")
           reference_attribute = "{{inputs.parameters.reference-attribute}}"
@@ -434,7 +439,7 @@ spec:
 
           trees = gpd.read_file(tree_predictions_file)
 
-          required_columns = [reference_attribute, prediction_attribute]
+          required_columns = ["unique_ID", reference_attribute, prediction_attribute]
           if filter_dead_trees:
               required_columns.append(live_dead_attribute)
           missing_columns = [c for c in required_columns if c not in trees.columns]
@@ -442,6 +447,18 @@ spec:
               raise ValueError(
                   f"Columns {missing_columns} not found in {tree_predictions_file}; "
                   f"available columns: {list(trees.columns)}"
+              )
+
+          # Every chip should correspond to a matched tree, since the chips were generated from the
+          # matched crowns. Predictions for any other chip would be silently discarded when they are
+          # aggregated to trees, so this indicates a problem with the input data.
+          with open(image_level_predictions_file, "r") as f:
+              chip_tree_IDs = {Path(chip_path).stem for chip_path in json.load(f).keys()}
+          unmatched_chip_tree_IDs = chip_tree_IDs - set(trees["unique_ID"].astype(str))
+          if unmatched_chip_tree_IDs:
+              raise ValueError(
+                  f"[{dataset_id}] Chips were found for {len(unmatched_chip_tree_IDs)} tree IDs which "
+                  f"are not in the matched trees: {sorted(unmatched_chip_tree_IDs)}"
               )
 
           # Track how many trees are removed by each filtering step
@@ -454,7 +471,7 @@ spec:
               raise ValueError(
                   f"[{dataset_id}] {missing_reference.sum()} of {len(trees)} trees have no value for "
                   f"the reference attribute '{reference_attribute}'. Tree unique_IDs: "
-                  f"{trees.loc[missing_reference, 'unique_ID'].tolist() if 'unique_ID' in trees.columns else 'unavailable'}"
+                  f"{trees.loc[missing_reference, 'unique_ID'].tolist()}"
               )
           trees = trees.copy()
           trees[REFERENCE_CLASS] = trees[reference_attribute].astype(str)
@@ -482,6 +499,9 @@ spec:
           # Drop trees which were not observed in any chip and therefore have no prediction
           missing_prediction = trees[prediction_attribute].isna()
           tree_counts["n_dropped_no_prediction"] = int(missing_prediction.sum())
+          tree_counts["no_prediction_unique_IDs"] = (
+              trees.loc[missing_prediction, "unique_ID"].astype(str).tolist()
+          )
           trees = trees[~missing_prediction].copy()
           trees[prediction_attribute] = trees[prediction_attribute].astype(str)
 
