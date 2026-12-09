@@ -262,7 +262,7 @@ spec:
             memory: "2Gi"
           limits:
             memory: "4Gi"
-        command: ["python3", "/app/download_chipped_dataset.py"]
+        command: ["python3", "-m", "download_chipped_dataset"]
         args:
           - "--s3-folder"
           - "{{inputs.parameters.s3-folder}}"
@@ -363,7 +363,8 @@ spec:
             memory: "4Gi"
         command: [
           "python",
-          "/app/tree_classification_framework/assign_predictions_to_trees.py",
+          "-m",
+          "tree_classification_framework.assign_predictions_to_trees",
           "{{inputs.parameters.image-level-predictions-file}}",
           "{{inputs.parameters.output-column-name}}",
           "{{inputs.parameters.input-crowns-file}}",
