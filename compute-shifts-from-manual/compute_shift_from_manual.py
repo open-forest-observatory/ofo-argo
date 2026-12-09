@@ -1,0 +1,135 @@
+"""Collect the final per-pair shift files based on a manual review of the registration results.
+
+Takes the per-pair-data folder and a CSV with "Drone mission", "Ground plot", and "Status" columns.
+Each row is matched to the subfolders of the input folder named
+<drone mission>-<ground plot, zero-padded to 4 digits>-*. Depending on the status:
+    * Good: the automatically computed <*_shift.csv> in the subfolder is used directly
+    * Manually shifted: the subfolder must contain exactly one <*_shifted.gpkg> with a matching
+      unshifted <*.gpkg> of the same stem. The shift between them is computed with
+      compute_relative_translation.
+    * No viable shift: a placeholder file is written. The format will be determined later.
+All shift files are written to the output folder as <drone mission>_<ground plot>_shift.csv, the
+same name as the automatically computed shift files.
+"""
+
+import argparse
+import shutil
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from tree_registration_and_matching.utils import compute_relative_translation
+
+GOOD = "Good"
+MANUALLY_SHIFTED = "Manually shifted"
+NO_VIABLE_SHIFT = "No viable shift"
+SHIFTED_SUFFIX = "_shifted"
+
+
+def find_manually_shifted_pair(subfolder: Path) -> tuple[Path, Path]:
+    """Return the (reference, shifted) paths in a subfolder, or raise if there isn't exactly one."""
+    shifted_files = sorted(subfolder.glob(f"*{SHIFTED_SUFFIX}.gpkg"))
+    if len(shifted_files) != 1:
+        raise FileNotFoundError(
+            f"Expected exactly one *{SHIFTED_SUFFIX}.gpkg in {subfolder}, found "
+            f"{[f.name for f in shifted_files]}"
+        )
+    shifted_file = shifted_files[0]
+    reference_file = shifted_file.with_name(
+        shifted_file.stem.removesuffix(SHIFTED_SUFFIX) + ".gpkg"
+    )
+    if not reference_file.is_file():
+        raise FileNotFoundError(
+            f"Found {shifted_file} but not the corresponding unshifted file {reference_file}"
+        )
+    return reference_file, shifted_file
+
+
+def find_auto_shift_file(subfolder: Path) -> Path:
+    """Return the automatically computed shift file in a subfolder."""
+    shift_files = sorted(subfolder.glob("*_shift.csv"))
+    if len(shift_files) != 1:
+        raise FileNotFoundError(
+            f"Expected exactly one *_shift.csv in {subfolder}, found "
+            f"{[f.name for f in shift_files]}"
+        )
+    return shift_files[0]
+
+
+def write_no_viable_shift_placeholder(output_file: Path) -> None:
+    """Write a placeholder for a pair with no viable shift. The format is not final yet."""
+    pd.DataFrame(
+        [{"estimated_shift_x": np.nan, "estimated_shift_y": np.nan, "shift_CRS": None}]
+    ).to_csv(output_file, index=False)
+
+
+def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
+    status_df = pd.read_csv(status_csv, dtype={"Drone mission": str, "Ground plot": int})
+    status_df["Status"] = status_df["Status"].str.strip()
+
+    unknown = status_df[~status_df["Status"].isin([GOOD, MANUALLY_SHIFTED, NO_VIABLE_SHIFT])]
+    if len(unknown) > 0:
+        warnings.warn(
+            f"Skipping {len(unknown)} rows with unrecognized statuses: "
+            f"{unknown['Status'].value_counts(dropna=False).to_dict()}"
+        )
+
+    output_folder.mkdir(parents=True, exist_ok=True)
+    written = {}
+
+    for _, row in status_df.drop(unknown.index).iterrows():
+        mission, plot, status = row["Drone mission"], row["Ground plot"], row["Status"]
+        subfolders = sorted(p for p in per_pair_folder.glob(f"{mission}-{plot:04d}-*") if p.is_dir())
+        if len(subfolders) == 0:
+            raise FileNotFoundError(f"No subfolder of {per_pair_folder} matches {mission}-{plot:04d}")
+
+        for subfolder in subfolders:
+            output_file = output_folder / f"{mission}_{plot:04d}_shift.csv"
+            if output_file in written:
+                raise ValueError(
+                    f"{subfolder} and {written[output_file]} would both write {output_file}"
+                )
+            written[output_file] = subfolder
+
+            if status == GOOD:
+                shutil.copyfile(find_auto_shift_file(subfolder), output_file)
+            elif status == MANUALLY_SHIFTED:
+                reference_file, shifted_file = find_manually_shifted_pair(subfolder)
+                shift = compute_relative_translation(reference_file, shifted_file)
+
+                # The automated registration also writes a *_shifted.gpkg, so flag the case where
+                # the file appears not to have been manually edited.
+                auto_shift = pd.read_csv(find_auto_shift_file(subfolder)).iloc[0]
+                if np.allclose(
+                    shift.loc[0, ["estimated_shift_x", "estimated_shift_y"]].astype(float),
+                    auto_shift[["estimated_shift_x", "estimated_shift_y"]].astype(float),
+                    atol=1e-3,
+                ):
+                    warnings.warn(
+                        f"The manual shift for {subfolder.name} is the same as the automatically "
+                        "computed one. Was the shifted file edited?"
+                    )
+                shift.to_csv(output_file, index=False)
+            else:
+                write_no_viable_shift_placeholder(output_file)
+
+    print(f"Wrote {len(written)} shift files to {output_folder}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("per_pair_folder", type=Path, help="The per-pair-data folder")
+    parser.add_argument(
+        "status_csv",
+        type=Path,
+        help="CSV with 'Drone mission', 'Ground plot', and 'Status' columns",
+    )
+    parser.add_argument("output_folder", type=Path, help="Where to write the shift files")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    main(args.per_pair_folder, args.status_csv, args.output_folder)
