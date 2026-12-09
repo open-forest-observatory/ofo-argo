@@ -447,10 +447,16 @@ spec:
           # Track how many trees are removed by each filtering step
           tree_counts = {"n_matched_trees": len(trees)}
 
-          # Drop trees without a reference value
+          # Every matched tree should have a reference value, so a missing one indicates a problem
+          # with the input data
           missing_reference = trees[reference_attribute].isna()
-          tree_counts["n_dropped_missing_reference"] = int(missing_reference.sum())
-          trees = trees[~missing_reference].copy()
+          if missing_reference.any():
+              raise ValueError(
+                  f"[{dataset_id}] {missing_reference.sum()} of {len(trees)} trees have no value for "
+                  f"the reference attribute '{reference_attribute}'. Tree unique_IDs: "
+                  f"{trees.loc[missing_reference, 'unique_ID'].tolist() if 'unique_ID' in trees.columns else 'unavailable'}"
+              )
+          trees = trees.copy()
           trees[REFERENCE_CLASS] = trees[reference_attribute].astype(str)
 
           # Remap the reference values to the class names, dropping any that are not in the
