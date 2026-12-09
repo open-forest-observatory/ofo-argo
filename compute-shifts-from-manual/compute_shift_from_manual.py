@@ -66,10 +66,15 @@ def write_no_viable_shift_placeholder(output_file: Path) -> None:
 
 
 def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
-    status_df = pd.read_csv(status_csv, dtype={"Drone mission": str, "Ground plot": int})
+    status_df = pd.read_csv(
+        status_csv, dtype={"Drone mission": str, "Ground plot": int}
+    )
     status_df["Status"] = status_df["Status"].str.strip()
+    status_df["Photogrammetry ID"] = status_df["Photogrammetry ID"].str.strip()
 
-    unknown = status_df[~status_df["Status"].isin([GOOD, MANUALLY_SHIFTED, NO_VIABLE_SHIFT])]
+    unknown = status_df[
+        ~status_df["Status"].isin([GOOD, MANUALLY_SHIFTED, NO_VIABLE_SHIFT])
+    ]
     if len(unknown) > 0:
         warnings.warn(
             f"Skipping {len(unknown)} rows with unrecognized statuses: "
@@ -80,18 +85,33 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
     written = {}
 
     for _, row in status_df.drop(unknown.index).iterrows():
-        mission, plot, status = row["Drone mission"], row["Ground plot"], row["Status"]
-        subfolders = sorted(p for p in per_pair_folder.glob(f"{mission}-{plot:04d}-*") if p.is_dir())
+        mission = row["Drone mission"]
+        plot = row["Ground plot"]
+        status = row["Status"]
+        photogrammetry_id = row["Photogrammetry ID"]
+
+        subfolders = sorted(
+            p for p in per_pair_folder.glob(f"{mission}-{plot:04d}-*") if p.is_dir()
+        )
         if len(subfolders) == 0:
-            raise FileNotFoundError(f"No subfolder of {per_pair_folder} matches {mission}-{plot:04d}")
+            raise FileNotFoundError(
+                f"No subfolder of {per_pair_folder} matches {mission}-{plot:04d}"
+            )
 
         for subfolder in subfolders:
-            output_file = output_folder / f"{mission}_{plot:04d}_shift.csv"
+            output_file = (
+                output_folder
+                / mission
+                / photogrammetry_id
+                / "ground-reference-shifts"
+                / f"{mission}_{plot:04d}_ground-reference-shift.csv"
+            )
             if output_file in written:
                 raise ValueError(
                     f"{subfolder} and {written[output_file]} would both write {output_file}"
                 )
             written[output_file] = subfolder
+            output_file.parent.mkdir(exist_ok=True, parents=True)
 
             if status == GOOD:
                 shutil.copyfile(find_auto_shift_file(subfolder), output_file)
@@ -103,8 +123,12 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
                 # the file appears not to have been manually edited.
                 auto_shift = pd.read_csv(find_auto_shift_file(subfolder)).iloc[0]
                 if np.allclose(
-                    shift.loc[0, ["estimated_shift_x", "estimated_shift_y"]].astype(float),
-                    auto_shift[["estimated_shift_x", "estimated_shift_y"]].astype(float),
+                    shift.loc[0, ["estimated_shift_x", "estimated_shift_y"]].astype(
+                        float
+                    ),
+                    auto_shift[["estimated_shift_x", "estimated_shift_y"]].astype(
+                        float
+                    ),
                     atol=1e-3,
                 ):
                     warnings.warn(
@@ -124,12 +148,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "status_csv",
         type=Path,
-        help="CSV with 'Drone mission', 'Ground plot', and 'Status' columns",
+        help="CSV with 'Drone mission', 'Ground plot', 'Status', 'Photogrammetry ID' columns",
     )
-    parser.add_argument("output_folder", type=Path, help="Where to write the shift files")
+    parser.add_argument(
+        "output_folder", type=Path, help="Where to write the shift files"
+    )
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
-    main(args.per_pair_folder, args.status_csv, args.output_folder)
+    main(
+        args.per_pair_folder,
+        args.status_csv,
+        args.output_folder,
+    )
