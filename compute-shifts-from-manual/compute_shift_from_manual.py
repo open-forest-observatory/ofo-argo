@@ -7,8 +7,11 @@ Each row is matched to the subfolders of the input folder named
     * Good: the automatically computed <*_shift.csv> in the subfolder is used directly
     * Manually shifted: the subfolder must contain exactly one <*_shifted.gpkg> with a matching
       unshifted <*.gpkg> of the same stem. The shift between them is computed with
-      compute_relative_translation.
-    * No viable shift: a placeholder file is written. The format will be determined later.
+      compute_relative_translation. A "method" column set to "manual" is added.
+    * No viable shift: a placeholder file is written with a "method" column set to
+      "manual: no viable shift". The format will be determined later.
+Manual and no-viable-shift files also get a "date" column with the date (YYYY-MM-DD) the script
+was run.
 Rows with any other status are skipped with a warning. Each shift file is written to
 <output folder>/<drone mission>/<photogrammetry ID>/ground-reference-shifts/<drone mission>_<ground plot, zero-padded to 4 digits>_ground-reference-shift.csv
 which matches the layout of the ground-reference shifts on S3.
@@ -17,6 +20,7 @@ which matches the layout of the ground-reference shifts on S3.
 import argparse
 import shutil
 import warnings
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +32,8 @@ GOOD = "Good"
 MANUALLY_SHIFTED = "Manually shifted"
 NO_VIABLE_SHIFT = "No viable shift"
 SHIFTED_SUFFIX = "_shifted"
+MANUAL_METHOD = "manual"
+NO_VIABLE_SHIFT_METHOD = "manual: no viable shift"
 
 
 def find_manually_shifted_pair(subfolder: Path) -> tuple[Path, Path]:
@@ -60,10 +66,18 @@ def find_auto_shift_file(subfolder: Path) -> Path:
     return shift_files[0]
 
 
-def write_no_viable_shift_placeholder(output_file: Path) -> None:
+def write_no_viable_shift_placeholder(output_file: Path, run_date: str) -> None:
     """Write a placeholder for a pair with no viable shift. The format is not final yet."""
     pd.DataFrame(
-        [{"estimated_shift_x": np.nan, "estimated_shift_y": np.nan, "shift_CRS": None}]
+        [
+            {
+                "estimated_shift_x": np.nan,
+                "estimated_shift_y": np.nan,
+                "shift_CRS": None,
+                "method": NO_VIABLE_SHIFT_METHOD,
+                "date": run_date,
+            }
+        ]
     ).to_csv(output_file, index=False)
 
 
@@ -78,8 +92,10 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
         * Good: a copy of the automatically computed *_shift.csv in the subfolder
         * Manually shifted: the shift between the subfolder's *_shifted.gpkg and the unshifted
           .gpkg of the same stem. A warning is raised if it matches the automatic shift, since the
-          shifted file may not have been manually edited.
-        * No viable shift: a placeholder with empty shift values
+          shifted file may not have been manually edited. A "method" column set to "manual" and a
+          "date" column with the date the script was run are added.
+        * No viable shift: a placeholder with empty shift values, a "method" column set to
+          "manual: no viable shift" and a "date" column with the date the script was run
     Rows with any other status are skipped with a warning.
 
     Args:
@@ -110,6 +126,7 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
 
     output_folder.mkdir(parents=True, exist_ok=True)
     written = {}
+    run_date = date.today().isoformat()
 
     for _, row in status_df.drop(unknown.index).iterrows():
         mission = row["Drone mission"]
@@ -162,9 +179,11 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
                         f"The manual shift for {subfolder.name} is the same as the automatically "
                         "computed one. Was the shifted file edited?"
                     )
+                shift["method"] = MANUAL_METHOD
+                shift["date"] = run_date
                 shift.to_csv(output_file, index=False)
             else:
-                write_no_viable_shift_placeholder(output_file)
+                write_no_viable_shift_placeholder(output_file, run_date)
 
     print(f"Wrote {len(written)} shift files to {output_folder}")
 
