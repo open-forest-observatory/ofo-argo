@@ -166,8 +166,6 @@ spec:
                   value: "{{inputs.parameters.dataset-id}}"
                 - name: tree-predictions-file
                   value: "{{tasks.assign-predictions-to-trees.outputs.parameters.output-crowns-file}}"
-                - name: image-level-predictions-file
-                  value: "{{tasks.classify-chips.outputs.parameters.output-path}}"
                 - name: metrics-file
                   value: "{{inputs.parameters.results-dir}}/{{inputs.parameters.dataset-id}}_species-metrics.json"
                 - name: confusion-matrix-file
@@ -371,6 +369,7 @@ spec:
           "{{inputs.parameters.output-column-name}}",
           "{{inputs.parameters.input-crowns-file}}",
           "{{inputs.parameters.output-crowns-file}}",
+          "--check-for-missing-crowns",
         ]
 
     # Compare the predicted class of each tree with the (remapped) field reference class. The same
@@ -383,8 +382,6 @@ spec:
         parameters:
           - name: dataset-id
           - name: tree-predictions-file
-          # The per-chip predictions, used to check that every chip belongs to a matched tree
-          - name: image-level-predictions-file
           - name: metrics-file
           - name: confusion-matrix-file
           # The column of the per-tree metadata to use as the reference class
@@ -399,7 +396,7 @@ spec:
             value: "live_dead_prediction"
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
-      script:
+      container:
         image: ghcr.io/open-forest-observatory/tree-registration-and-matching:{{workflow.parameters.TRAM_IMAGE_TAG}}
         volumeMounts:
           - name: data
@@ -414,130 +411,28 @@ spec:
           # Render plots without a display
           - name: MPLBACKEND
             value: "Agg"
-        command: ["python"]
-        source: |
-          import json
-          from pathlib import Path
+        # The class remap file and dead tree filter are optional flags, so build the arguments in bash
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            set -euo pipefail
+            OPTIONAL_ARGS=()
+            if [ -n "{{inputs.parameters.class-remap-file}}" ]; then
+              OPTIONAL_ARGS+=(--reference-class-remap-file "{{inputs.parameters.class-remap-file}}")
+            fi
+            if [ "{{inputs.parameters.filter-dead-trees}}" = "true" ]; then
+              OPTIONAL_ARGS+=(--filter-dead-trees)
+            fi
 
-          import geopandas as gpd
-
-          from tree_registration_and_matching.eval import compare_field_drone_attributes
-
-          dataset_id = "{{inputs.parameters.dataset-id}}"
-          tree_predictions_file = Path("{{inputs.parameters.tree-predictions-file}}")
-          image_level_predictions_file = Path("{{inputs.parameters.image-level-predictions-file}}")
-          metrics_file = Path("{{inputs.parameters.metrics-file}}")
-          confusion_matrix_file = Path("{{inputs.parameters.confusion-matrix-file}}")
-          reference_attribute = "{{inputs.parameters.reference-attribute}}"
-          prediction_attribute = "{{inputs.parameters.prediction-attribute}}"
-          live_dead_attribute = "{{inputs.parameters.live-dead-attribute}}"
-          class_remap_file = "{{inputs.parameters.class-remap-file}}"
-          filter_dead_trees = "{{inputs.parameters.filter-dead-trees}}" == "true"
-
-          # Name of the column holding the reference class after remapping
-          REFERENCE_CLASS = "reference_class"
-
-          trees = gpd.read_file(tree_predictions_file)
-
-          required_columns = ["unique_ID", reference_attribute, prediction_attribute]
-          if filter_dead_trees:
-              required_columns.append(live_dead_attribute)
-          missing_columns = [c for c in required_columns if c not in trees.columns]
-          if missing_columns:
-              raise ValueError(
-                  f"Columns {missing_columns} not found in {tree_predictions_file}; "
-                  f"available columns: {list(trees.columns)}"
-              )
-
-          # Every chip should correspond to a matched tree, since the chips were generated from the
-          # matched crowns. Predictions for any other chip would be silently discarded when they are
-          # aggregated to trees, so this indicates a problem with the input data.
-          with open(image_level_predictions_file, "r") as f:
-              chip_tree_IDs = {Path(chip_path).stem for chip_path in json.load(f).keys()}
-          unmatched_chip_tree_IDs = chip_tree_IDs - set(trees["unique_ID"].astype(str))
-          if unmatched_chip_tree_IDs:
-              raise ValueError(
-                  f"[{dataset_id}] Chips were found for {len(unmatched_chip_tree_IDs)} tree IDs which "
-                  f"are not in the matched trees: {sorted(unmatched_chip_tree_IDs)}"
-              )
-
-          # Track how many trees are removed by each filtering step
-          tree_counts = {"n_matched_trees": len(trees)}
-
-          # Every matched tree should have a reference value, so a missing one indicates a problem
-          # with the input data
-          missing_reference = trees[reference_attribute].isna()
-          if missing_reference.any():
-              raise ValueError(
-                  f"[{dataset_id}] {missing_reference.sum()} of {len(trees)} trees have no value for "
-                  f"the reference attribute '{reference_attribute}'. Tree unique_IDs: "
-                  f"{trees.loc[missing_reference, 'unique_ID'].tolist()}"
-              )
-          trees = trees.copy()
-          trees[REFERENCE_CLASS] = trees[reference_attribute].astype(str)
-
-          # Remap the reference values to the class names, dropping any that are not in the
-          # remapping. This uses the same semantics as reorganize_chips.py from training.
-          if class_remap_file:
-              with open(class_remap_file, "r") as f:
-                  class_remapping = {str(k): str(v) for k, v in json.load(f).items()}
-              unmapped = ~trees[REFERENCE_CLASS].isin(class_remapping.keys())
-              tree_counts["n_dropped_unmapped_class"] = int(unmapped.sum())
-              tree_counts["unmapped_reference_values"] = (
-                  trees.loc[unmapped, REFERENCE_CLASS].value_counts().to_dict()
-              )
-              trees = trees[~unmapped].copy()
-              trees[REFERENCE_CLASS] = trees[REFERENCE_CLASS].map(class_remapping)
-
-          # Drop trees predicted as dead. Anything other than the literal "Live" is dropped, which
-          # matches the filtering used in training.
-          if filter_dead_trees:
-              not_live = trees[live_dead_attribute] != "Live"
-              tree_counts["n_dropped_dead"] = int(not_live.sum())
-              trees = trees[~not_live]
-
-          # Drop trees which were not observed in any chip and therefore have no prediction
-          missing_prediction = trees[prediction_attribute].isna()
-          tree_counts["n_dropped_no_prediction"] = int(missing_prediction.sum())
-          tree_counts["no_prediction_unique_IDs"] = (
-              trees.loc[missing_prediction, "unique_ID"].astype(str).tolist()
-          )
-          trees = trees[~missing_prediction].copy()
-          trees[prediction_attribute] = trees[prediction_attribute].astype(str)
-
-          tree_counts["n_evaluated_trees"] = len(trees)
-          print(f"[{dataset_id}] Tree counts: {json.dumps(tree_counts, indent=2)}")
-          if len(trees) == 0:
-              raise ValueError(f"[{dataset_id}] No trees remain to evaluate after filtering")
-
-          # The reference and predicted classes are both columns of the same rows, so every row is
-          # its own match
-          trees = trees.reset_index(drop=True)
-          indices = trees.index.to_numpy()
-          classification_report = compare_field_drone_attributes(
-              field_trees=trees,
-              drone_trees=trees,
-              matched_field_trees_indices=indices,
-              matched_drone_trees_indices=indices,
-              field_trees_attribute=REFERENCE_CLASS,
-              drone_trees_attribute=prediction_attribute,
-              categorical=True,
-              vis_savefile=confusion_matrix_file,
-          )
-          print(f"[{dataset_id}] Classification report: {json.dumps(classification_report, indent=2, default=str)}")
-
-          metrics = {
-              "dataset_id": dataset_id,
-              "reference_attribute": reference_attribute,
-              "class_remap_file": class_remap_file,
-              "filter_dead_trees": filter_dead_trees,
-              "tree_counts": tree_counts,
-              "classification_report": classification_report,
-          }
-          metrics_file.parent.mkdir(parents=True, exist_ok=True)
-          with open(metrics_file, "w") as f:
-              # Convert any numpy scalars to native python types
-              json.dump(metrics, f, indent=2, default=lambda x: x.item() if hasattr(x, "item") else str(x))
+            python -m tree_registration_and_matching.entrypoints.score_classified_trees \
+              --dataset-id "{{inputs.parameters.dataset-id}}" \
+              --tree-predictions-file "{{inputs.parameters.tree-predictions-file}}" \
+              --metrics-file "{{inputs.parameters.metrics-file}}" \
+              --confusion-matrix-file "{{inputs.parameters.confusion-matrix-file}}" \
+              --reference-attribute "{{inputs.parameters.reference-attribute}}" \
+              --prediction-attribute "{{inputs.parameters.prediction-attribute}}" \
+              --live-dead-attribute "{{inputs.parameters.live-dead-attribute}}" \
+              "${OPTIONAL_ARGS[@]}"
 
     # Remove the downloaded chips and other intermediate files for one dataset. The evaluation
     # results are written to RESULTS_FOLDER and are retained.

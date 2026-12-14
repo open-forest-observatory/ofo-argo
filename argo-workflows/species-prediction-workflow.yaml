@@ -627,6 +627,7 @@ spec:
           "{{inputs.parameters.input-tree-tops-file}}",
           "--output-tree-tops-file",
           "{{inputs.parameters.output-tree-tops-file}}",
+          "--check-for-missing-crowns"
         ]
 
     # --------- UPLOAD ---------
