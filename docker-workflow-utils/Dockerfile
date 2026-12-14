@@ -1,6 +1,8 @@
 FROM python:3.9-slim
 
 WORKDIR /app
+# Make the scripts importable so they can be run as `python3 -m <script name>` from any directory
+ENV PYTHONPATH=/app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \

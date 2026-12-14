@@ -2,7 +2,12 @@ name: Publish argo-workflow-utils image to Github Packages
 
 on:
   push:
+    branches:
+      - main
     # Only build if this folder changes
+    paths:
+      - 'docker-workflow-utils/**'
+  pull_request:
     paths:
       - 'docker-workflow-utils/**'
   workflow_call:
@@ -26,7 +31,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # PRs from forks get a read-only GITHUB_TOKEN, so only build (not push) for those
       - name: Log in to the Container registry
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
         with:
           registry: ${{ env.REGISTRY }}
@@ -52,6 +59,6 @@ jobs:
         uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
         with:
           context: ./docker-workflow-utils
-          push: true
+          push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -29,21 +29,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
 
-
-def get_s3_flags() -> List[str]:
-    """Build common S3 authentication flags for rclone commands."""
-    return [
-        "--s3-provider",
-        os.environ.get("S3_PROVIDER", ""),
-        "--s3-endpoint",
-        os.environ.get("S3_ENDPOINT", ""),
-        "--s3-access-key-id",
-        os.environ.get("S3_ACCESS_KEY", ""),
-        "--s3-secret-access-key",
-        os.environ.get("S3_SECRET_KEY", ""),
-    ]
+from rclone_utils import rclone, s3_remote, unzip_and_delete
 
 
 def extract_filename_from_url(url: str) -> str:
@@ -78,33 +65,15 @@ def download_s3(s3_path: str, download_dir: str) -> str:
     filename = extract_filename_from_url(s3_path)
     local_path = os.path.join(download_dir, filename)
 
-    # Use rclone's on-the-fly backend syntax (:s3:) which configures the
-    # S3 backend using command-line flags rather than a config file.
-    # This avoids needing a pre-configured remote like "js2s3:".
-    rclone_url = f":s3:{s3_path}"
-
     print(f"Downloading: {s3_path}")
     print(f"  -> {local_path}")
 
-    cmd = [
-        "rclone",
+    rclone(
         "copyto",
-        rclone_url,
+        s3_remote(s3_path),
         local_path,
-        "--progress",
-        "--transfers",
-        "8",
-        "--checkers",
-        "8",
-        "--retries",
-        "5",
-        "--retries-sleep",
-        "15s",
-        "--stats",
-        "30s",
-    ] + get_s3_flags()
-
-    subprocess.run(cmd, check=True)
+        extra_flags=["--transfers", "8", "--checkers", "8"],
+    )
 
     # Verify download succeeded
     if not os.path.exists(local_path):
@@ -114,50 +83,6 @@ def download_s3(s3_path: str, download_dir: str) -> str:
     print(f"  Downloaded: {file_size / (1024*1024):.1f} MB")
 
     return local_path
-
-
-def extract_zip(zip_path: str, extract_dir: str) -> str:
-    """
-    Extract a zip file to the specified directory.
-
-    Args:
-        zip_path: Path to the zip file
-        extract_dir: Directory to extract to
-
-    Returns:
-        Path to the extraction directory
-
-    Raises:
-        subprocess.CalledProcessError: If extraction fails
-    """
-    print(f"Extracting: {zip_path}")
-    print(f"  -> {extract_dir}")
-
-    # Create extraction directory
-    os.makedirs(extract_dir, exist_ok=True)
-
-    # Extract using unzip
-    # -o: overwrite without prompting
-    # -q: quiet mode (less verbose, but errors still shown)
-    cmd = ["unzip", "-o", "-q", zip_path, "-d", extract_dir]
-
-    subprocess.run(cmd, check=True)
-
-    print(f"  Extraction complete")
-
-    return extract_dir
-
-
-def delete_zip(zip_path: str) -> None:
-    """
-    Delete a zip file to save space.
-
-    Args:
-        zip_path: Path to the zip file to delete
-    """
-    if os.path.exists(zip_path):
-        os.remove(zip_path)
-        print(f"  Deleted zip: {zip_path}")
 
 
 def main() -> None:
@@ -218,11 +143,8 @@ def main() -> None:
                 folder_name = filename
             extract_dir = os.path.join(download_dir, folder_name)
 
-            # Extract the zip file
-            extract_zip(zip_path, extract_dir)
-
-            # Delete the zip file to save space
-            delete_zip(zip_path)
+            # Extract the zip file, then delete it to save space
+            unzip_and_delete(zip_path, extract_dir)
 
             print(f"  Successfully processed: {s3_path}")
 

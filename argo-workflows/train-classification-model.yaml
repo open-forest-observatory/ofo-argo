@@ -60,6 +60,8 @@ spec:
         value: "main"
       - name: TCF_IMAGE_TAG
         value: "main"
+      - name: OFO_ARGO_UTILS_IMAGE_TAG
+        value: "main"
 
 
 
@@ -85,10 +87,10 @@ spec:
               parameters:
                 - name: dataset-id
                   value: "{{item.dataset-id}}"
-                - name: search-str
-                  value: "{{item.search-str}}"
-                - name: download-dir
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/downloads/{{item.dataset-id}}"
+                - name: chips-dir
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/downloads/{{item.dataset-id}}/chips"
+                - name: metadata-file
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/downloads/metadata/{{item.dataset-id}}.gpkg"
             withParam: "{{steps.determine-datasets.outputs.result}}"
         - - name: reorganize-data
             template: reorganize-data
@@ -148,8 +150,10 @@ spec:
 
 ## Definitions of individual step templates
 
-    # Parse the newline-separated list of datasets and return a list of dicts with the dataset-id and
-    # search-str for each dataset. The search-str is used to filter the files to download from S3.
+    # Parse the newline-separated list of "<dataset_id>, train|val" lines and return a list of dicts
+    # with the dataset-id of each dataset. The MISSION_TYPE is validated here so an invalid value
+    # fails once before any downloads start. The mission type is applied to select which chips to
+    # download within the download-data step.
     - name: determine-datasets
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
@@ -167,49 +171,39 @@ spec:
           datasets_file = "{{workflow.parameters.DATASETS_FILE}}"
           mission_type = "{{workflow.parameters.MISSION_TYPE}}"
 
+          if mission_type not in ["all", "nadir", "oblique"]:
+              raise ValueError(f"Invalid mission type: {mission_type}")
+
           with open(datasets_file, "r") as f:
               split_lines = csv.reader(f.readlines())
 
           # Convert to a list of dicts in case we want to add more information per dataset in the future
-
           output_dicts = []
           for split_line in split_lines:
+              if not split_line:
+                  # Skip blank lines (e.g. a trailing newline in the datasets file)
+                  continue
               dataset, _ = split_line
               dataset = dataset.strip()
               if not dataset:
-                  # Skip blank lines (e.g. a trailing newline in the datasets file)
                   continue
-              split_dataset = dataset.split("_")
-              if mission_type == "all" or len(split_dataset) == 2:
-                  # Select all files
-                  search_str = "*.zip"
-              elif mission_type in ["nadir", "oblique"]:
-                  # Assume that the dataset is in the format <drone_mission_id_nadir>_<drone_mission_id_oblique>_<plot_id>
-                  nadir_str, oblique_str, _ = split_dataset
-                  search_str = nadir_str if mission_type == "nadir" else oblique_str
-                  # Select all files under a matching folder name
-                  search_str = f"{search_str}_images.zip"
-              else:
-                  raise ValueError(f"Invalid mission type: {mission_type}")
-
-              output_dicts.append({
-                  "dataset-id": dataset,
-                  "search-str": search_str,
-              })
-
+              output_dicts.append({"dataset-id": dataset})
 
           json.dump(output_dicts, sys.stdout)
 
+    # Download the chips and per-tree metadata for one dataset. The chip zips are extracted into
+    # chips-dir and the metadata is written to metadata-file. reorganize_chips.py expects the
+    # metadata at <metadata_dir>/<dataset_id>.gpkg.
     - name: download-data
       inputs:
         parameters:
           - name: dataset-id
-          - name: search-str
-          - name: download-dir
+          - name: chips-dir
+          - name: metadata-file
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: rclone/rclone:sha-7a53f24
+        image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -219,67 +213,39 @@ spec:
             memory: "2Gi"
           limits:
             memory: "4Gi"
+        command: ["python3", "/app/download_chipped_dataset.py"]
+        args:
+          - "--s3-folder"
+          - "{{workflow.parameters.TRAINING_DATA_PATH_S3}}"
+          - "--dataset-id"
+          - "{{inputs.parameters.dataset-id}}"
+          - "--chips-dir"
+          - "{{inputs.parameters.chips-dir}}"
+          - "--metadata-file"
+          - "{{inputs.parameters.metadata-file}}"
+          - "--mission-type"
+          - "{{workflow.parameters.MISSION_TYPE}}"
         env:
-          - name: RCLONE_CONFIG_S3_TYPE
-            value: "s3"
-          - name: RCLONE_CONFIG_S3_PROVIDER
+          - name: S3_PROVIDER
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: provider
-          - name: RCLONE_CONFIG_S3_ENDPOINT
+          - name: S3_ENDPOINT
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: endpoint
-          - name: RCLONE_CONFIG_S3_ACCESS_KEY_ID
+          - name: S3_ACCESS_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: access_key
-          - name: RCLONE_CONFIG_S3_SECRET_ACCESS_KEY
+          - name: S3_SECRET_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: secret_key
-        command: ["/bin/sh", "-lc"]
-        args:
-          - |
-            set -euo pipefail
-            DATASET_ID="{{inputs.parameters.dataset-id}}"
-            SEARCH_STR="{{inputs.parameters.search-str}}"
-            DOWNLOAD_DIR="{{inputs.parameters.download-dir}}"
-            S3_FOLDER="{{workflow.parameters.TRAINING_DATA_PATH_S3}}"
-
-            # Metadata — download then move to flat metadata/ dir named as <dataset_id>.gpkg
-            # (reorganize_chips.py expects metadata_dir/<dataset_id>.gpkg)
-            METADATA_DIR="$(dirname "$DOWNLOAD_DIR")/metadata"
-            mkdir -p "$METADATA_DIR"
-            echo "[rclone] Downloading metadata file : s3:${S3_FOLDER}/${DATASET_ID}/${DATASET_ID}_matched-trees.gpkg -> $DOWNLOAD_DIR"
-            rclone copy "s3:${S3_FOLDER}/${DATASET_ID}/${DATASET_ID}_matched-trees.gpkg" "$DOWNLOAD_DIR" \
-              --transfers 1 --checkers 1 --retries 5 --retries-sleep=15s \
-              --stats 15s --stats-log-level NOTICE
-            mv "$DOWNLOAD_DIR/${DATASET_ID}_matched-trees.gpkg" "$METADATA_DIR/${DATASET_ID}.gpkg"
-            echo "[download] metadata completed"
-
-            # Chipped imagery
-            echo "[rclone] Downloading chipped imagery zip files : s3:${S3_FOLDER}/${DATASET_ID} -> $DOWNLOAD_DIR"
-            rclone copy "s3:${S3_FOLDER}/${DATASET_ID}" "$DOWNLOAD_DIR" \
-              --include "${SEARCH_STR}" \
-              --transfers 2 --checkers 2 --retries 5 --retries-sleep=15s \
-              --stats 15s --stats-log-level NOTICE
-            echo "[download] chips completed"
-
-            # Extract each downloaded zip into DOWNLOAD_DIR, then delete it
-            # Install unzip because it is not present
-            # TODO consider an image that has both rclone and unzip in the future
-            apk add --no-cache unzip >/dev/null
-            find "$DOWNLOAD_DIR/chips" -maxdepth 1 -name "*.zip" | while read -r zip_file; do
-              echo "[unzip] Extracting $(basename "$zip_file")"
-              unzip -q "$zip_file" -d "$DOWNLOAD_DIR/chips"
-              rm "$zip_file"
-            done
-            echo "[unzip] all chip zips extracted"
 
     - name: reorganize-data
       inputs:
@@ -429,7 +395,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: rclone/rclone:sha-7a53f24
+        image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -439,48 +405,31 @@ spec:
             memory: "256Mi"
           limits:
             memory: "1Gi"
+        command: ["python3", "/app/upload_to_s3.py"]
+        args:
+          - "{{inputs.parameters.data-dir}}/{{inputs.parameters.workdir-subdir}}"
+          - "{{inputs.parameters.model-upload-dir-s3}}"
+          - "--sync"
+          - "--cleanup-dir"
+          - "{{inputs.parameters.data-dir}}"
         env:
-          - name: RCLONE_CONFIG_S3_TYPE
-            value: "s3"
-          - name: RCLONE_CONFIG_S3_PROVIDER
+          - name: S3_PROVIDER
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: provider
-          - name: RCLONE_CONFIG_S3_ENDPOINT
+          - name: S3_ENDPOINT
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: endpoint
-          - name: RCLONE_CONFIG_S3_ACCESS_KEY_ID
+          - name: S3_ACCESS_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: access_key
-          - name: RCLONE_CONFIG_S3_SECRET_ACCESS_KEY
+          - name: S3_SECRET_KEY
             valueFrom:
               secretKeyRef:
                 name: s3-credentials
                 key: secret_key
-        command: ["/bin/sh", "-lc"]
-        args:
-          - |
-            set -euo pipefail
-            # Parse inputs
-            DATA_DIR="{{inputs.parameters.data-dir}}"
-            WORKDIR="${DATA_DIR}/{{inputs.parameters.workdir-subdir}}"
-            MODEL_UPLOAD_DIR_S3="s3:{{inputs.parameters.model-upload-dir-s3}}"
-
-            # Upload to S3
-            echo "[rclone] Uploading model training folder: $WORKDIR -> $MODEL_UPLOAD_DIR_S3"
-            rclone sync "$WORKDIR" "$MODEL_UPLOAD_DIR_S3" \
-              --transfers 8 --checkers 8 --retries 5 --retries-sleep=15s \
-              --s3-upload-cutoff 200Mi --s3-chunk-size 100Mi --s3-upload-concurrency 4 \
-              --stats 15s --stats-log-level NOTICE
-
-            echo "[rclone] Upload successful for ${WORKDIR}"
-
-            # Delete all data
-            echo "[cleanup] Removing local dataset directory: $DATA_DIR"
-            rm -rf "$DATA_DIR"
-            echo "[cleanup] Done"

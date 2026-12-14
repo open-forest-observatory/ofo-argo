@@ -99,6 +99,56 @@ Script to download zipped folders of images from S3. The images are then unzippe
 - `S3_SECRET_KEY`: S3 secret access key
 - `S3_IMAGERY_SUBSET_PATH`: A path on the same S3 provider to a text file. This should contain one line per file that is to be included. If set, any files but these will be removed. If unset, all files will be retained.
 
+The rclone transfer and unzip logic is shared with the other download/upload scripts through `rclone_utils.py`.
+
+### `rclone_utils.py`
+
+Shared helper module (not run directly) for transferring data to and from S3 with rclone. S3 paths are given as `bucket/path/to/object` and accessed through rclone's on-the-fly `:s3:` backend, so no rclone config file is needed. The connection is configured from the `S3_PROVIDER`, `S3_ENDPOINT`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` environment variables. These are passed to rclone as `RCLONE_S3_*` environment variables rather than command-line flags, so credentials do not appear in logs or error messages.
+
+Provides `rclone()` (runs a transfer with standard retry and logging flags), `s3_remote()`, `get_s3_env()`, `unzip_and_delete()` and the `UPLOAD_FLAGS` used for large uploads.
+
+### `download_chipped_dataset.py`
+
+Downloads one pre-chipped dataset, as created by the `multiview-training-data-prep.yaml` workflow, from S3. The per-tree metadata (`{dataset_id}_matched-trees.gpkg`) links each drone tree ID, which is the chip filename, to the attributes of the matched field tree. The chips are stored as one zip per mission and are extracted and then deleted.
+
+**Usage:**
+```bash
+python3 /app/download_chipped_dataset.py \
+  --s3-folder ofo-public/drone/training-data_01 \
+  --dataset-id 000004_000005_0010 \
+  --chips-dir /data/.../chips \
+  --metadata-file /data/.../matched-trees.gpkg \
+  [--mission-type {all,nadir,oblique}]
+```
+
+**Arguments:**
+- `--s3-folder`: S3 folder, starting with the bucket name, containing one subfolder per dataset. The expected files are `{s3-folder}/{dataset-id}/{dataset-id}_matched-trees.gpkg` and `{s3-folder}/{dataset-id}/chips/{mission_id}_images.zip`.
+- `--dataset-id`: Either `<drone_mission_id>_<plot_id>` (single mission) or `<drone_mission_id_nadir>_<drone_mission_id_oblique>_<plot_id>` (paired missions).
+- `--chips-dir`: Local folder the chips are extracted into.
+- `--metadata-file`: Local path the metadata `.gpkg` is written to.
+- `--mission-type` (default `all`): Download only the `nadir` or `oblique` chips of a paired dataset. All chips are always downloaded for single-mission datasets.
+
+S3 credentials are read from the same environment variables as `download_imagery.py`. Fails if the metadata is missing or no chips are found.
+
+### `upload_to_s3.py`
+
+Uploads a local file or folder to S3, then optionally deletes a local folder.
+
+**Usage:**
+```bash
+python3 /app/upload_to_s3.py <local_path> <s3_dest> \
+  [--include PATTERN ...] [--sync] [--cleanup-dir DIR]
+```
+
+**Arguments:**
+- `local_path`: File or folder to upload. A folder's contents are copied into `s3_dest`. A file is copied to the exact path `s3_dest`.
+- `s3_dest`: Destination on S3, starting with the bucket name.
+- `--include`: rclone filter pattern selecting which files to upload; may be repeated. Folders only.
+- `--sync`: Use `rclone sync`, which also deletes files at the destination that are not present locally. Folders only.
+- `--cleanup-dir`: Local folder to delete, only after a successful upload.
+
+S3 credentials are read from the same environment variables as `download_imagery.py`.
+
 ### `generate_remaining_configs.py`
 
 Utility script to generate a new config list containing only projects that have not yet completed processing. Useful after a workflow is cancelled or fails partway through.
@@ -244,8 +294,11 @@ The container is built automatically via GitHub Actions when changes are pushed 
 ## Usage in Workflows
 
 This container is used by:
-- `metashape-workflow.yaml` - Preprocessing step for mission parameters
+- `metashape-workflow.yaml` - Preprocessing step for mission parameters and imagery download
 - `postprocessing-workflow.yaml` - Preprocessing step for project filtering
+- `species-prediction-workflow.yaml` and `multiview-training-data-prep.yaml` - Imagery download (`download_imagery.py`); species prediction also uses `upload_to_s3.py`
+- `train-classification-model.yaml` - Chip download (`download_chipped_dataset.py`) and model upload (`upload_to_s3.py`)
+- `evaluate-classification-model.yaml` - Chip download (`download_chipped_dataset.py`) and cleanup
 
 ## Manual Utilities
 The `manually-run-utilities` folder contains a variety of scripts that are run on the command line. For the case of paired photogrammetry missions, run the following steps:
