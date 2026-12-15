@@ -161,7 +161,12 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
                 shutil.copyfile(find_auto_shift_file(subfolder), output_file)
             elif status == MANUALLY_SHIFTED:
                 reference_file, shifted_file = find_manually_shifted_pair(subfolder)
-                shift = compute_relative_translation(reference_file, shifted_file)
+                try:
+                    shift = compute_relative_translation(reference_file, shifted_file)
+                except ValueError:
+                    warnings.warn(
+                        f"The manual shift for {subfolder.name} is not consistent for all trees"
+                    )
 
                 # The automated registration also writes a *_shifted.gpkg, so flag the case where
                 # the file appears not to have been manually edited.
