@@ -81,11 +81,9 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`GEOGRAYPHER_IMAGE_TAG`** (default: `"main"`): Version tag for the geograypher Docker image, used to render the tree IDs.
 
-- **`CV_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the cv-utils Docker image, used to chip the images.
-
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image, used to classify the chips.
 
-- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to aggregate the per-chip predictions to trees.
+- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to chip the images and to aggregate the per-chip predictions to trees.
 
 ## Running the workflow
 
@@ -186,7 +184,7 @@ postprocessing_02:
 ```
 
 ## Creating chips for model training
-The `species-prediction-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
+The `multiview-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
 
 ### Inputs
 #### Workflow level-inputs

@@ -114,11 +114,9 @@ spec:
         value: "main"
       - name: TRAM_IMAGE_TAG
         value: "main"
-      - name: CV_UTILS_IMAGE_TAG
-        value: "main"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
-      - name: TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG
+      - name: TCF_IMAGE_TAG
         value: "main"
 
   volumes:
@@ -764,7 +762,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/cv-utils:{{workflow.parameters.CV_UTILS_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -774,7 +772,9 @@ spec:
             memory: "16Gi"
           limits:
             memory: "16Gi"
-        command: ["python", "/app/chip_images.py",
+        command: ["python",
+                  "-m",
+                  "tree_classification_framework.chip_images",
                   "{{inputs.parameters.images-folder}}",
                   "{{inputs.parameters.renders-folder}}",
                   "{{inputs.parameters.output-folder}}",
@@ -828,7 +828,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
