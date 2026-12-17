@@ -82,9 +82,6 @@ spec:
       # The stride in pixels of the tree detection tiles
       - name: TREE_DETECTION_CHIP_STRIDE
         value: 3600
-      # Minimum registration shift quality score; pairs scoring below this threshold fail the task
-      - name: REGISTRATION_QUALITY_THRESHOLD
-        value: 0.5  # TODO: Set appropriate threshold based on experiments (see issue #55)
       # Locations on the mesh below this height are masked
       - name: RENDER_GROUND_HEIGHT_THRESHOLD
         value: 2.0
@@ -114,11 +111,9 @@ spec:
         value: "main"
       - name: TRAM_IMAGE_TAG
         value: "main"
-      - name: CV_UTILS_IMAGE_TAG
-        value: "main"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
-      - name: TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG
+      - name: TCF_IMAGE_TAG
         value: "main"
 
   volumes:
@@ -192,8 +187,6 @@ spec:
                   value: "{{workflow.parameters.GROUND_REFERENCE_PLOTS_FILE}}"
                 - name: registration-file
                   value: '{{=jsonpath(tasks["download-non-image-files"].outputs.parameters["local-files"], "$.registration")}}'
-                - name: registration-quality-threshold
-                  value: "{{workflow.parameters.REGISTRATION_QUALITY_THRESHOLD}}"
                 - name: ground-reference-trees-output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-trees.gpkg"
                 - name: ground-reference-bounds-output-file
@@ -601,8 +594,8 @@ spec:
                 ]
 
     # This script takes in the full file of ground reference trees and plot bounds and the registration file.
-    # The first check is be whether the registration file passes the quality check. If so, it
-    # extracts the appropriate subset of ground reference trees and plot bounds and then shifts them based on the
+    # It first checks that the registration file contains the x and y shifts and the CRS they are in. If so,
+    # it extracts the appropriate subset of ground reference trees and plot bounds and then shifts them based on the
     # shift contained in the registration file. Finally, these files are written out.
     - name: prepare-ground-reference-data
       inputs:
@@ -611,7 +604,6 @@ spec:
           - name: ground-reference-trees-file
           - name: ground-reference-bounds-file
           - name: registration-file
-          - name: registration-quality-threshold
           - name: ground-reference-trees-output-file
           - name: ground-reference-bounds-output-file
       nodeSelector:
@@ -641,17 +633,23 @@ spec:
           ground_reference_trees_file = "{{inputs.parameters.ground-reference-trees-file}}"
           ground_reference_bounds_file = "{{inputs.parameters.ground-reference-bounds-file}}"
           registration_file = "{{inputs.parameters.registration-file}}"
-          registration_quality_threshold = float("{{inputs.parameters.registration-quality-threshold}}")
           ground_reference_trees_output_file = Path("{{inputs.parameters.ground-reference-trees-output-file}}")
           ground_reference_bounds_output_file = Path("{{inputs.parameters.ground-reference-bounds-output-file}}")
 
-          # First check the registration quality to see if this whole step should fail
+          # First check the file to make sure the shift is present
           registration = pd.read_csv(registration_file)
 
-          # See if it passes the quality threshold
-          ratio_quality_metric = registration["ratio_quality_metric"].iloc[0]
-          if ratio_quality_metric < registration_quality_threshold:
-              raise ValueError(f"The quality metric ({ratio_quality_metric}) is less than the threshold ({registration_quality_threshold})")
+          # Extract the shifts
+          x_shift = registration["estimated_shift_x"].iloc[0]
+          y_shift = registration["estimated_shift_y"].iloc[0]
+          # And determine the shift that the CRS needs to be interpreted in
+          working_CRS = registration["shift_CRS"].iloc[0]
+
+          if pd.isna(x_shift) or pd.isna(y_shift) or pd.isna(working_CRS):
+              raise ValueError(
+                  f"The registration file {registration_file} is missing a value: "
+                  f"x_shift={x_shift}, y_shift={y_shift}, working_CRS={working_CRS}"
+              )
 
           # Read the other products, which contain the data for all plots
           ground_reference_trees = gpd.read_file(ground_reference_trees_file)
@@ -660,13 +658,6 @@ spec:
           # Subset to the specified plot
           ground_reference_trees = ground_reference_trees.query("plot_id==@ground_reference_plot_id")
           ground_reference_bounds = ground_reference_bounds.query("plot_id==@ground_reference_plot_id")
-
-          # Determine the shift that the CRS needs to be interpreted in
-          working_CRS = registration["shift_CRS"].iloc[0]
-
-          # Apply the shift
-          x_shift = registration["estimated_shift_x"].iloc[0]
-          y_shift = registration["estimated_shift_y"].iloc[0]
 
           ground_reference_trees.to_crs(working_CRS, inplace=True)
           ground_reference_bounds.to_crs(working_CRS, inplace=True)
@@ -764,7 +755,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/cv-utils:{{workflow.parameters.CV_UTILS_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -774,7 +765,9 @@ spec:
             memory: "16Gi"
           limits:
             memory: "16Gi"
-        command: ["python", "/app/chip_images.py",
+        command: ["python",
+                  "-m",
+                  "tree_classification_framework.chip_images",
                   "{{inputs.parameters.images-folder}}",
                   "{{inputs.parameters.renders-folder}}",
                   "{{inputs.parameters.output-folder}}",
@@ -828,7 +821,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
