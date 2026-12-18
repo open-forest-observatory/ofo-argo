@@ -1,0 +1,12 @@
+# Python packages in the workspace image's env /opt/envs/ofo (Python 3.12; `act ofo` in a shell).
+jupyterlab
+ipykernel
+numpy
+pandas
+scipy
+matplotlib
+geopandas
+rasterio
+shapely
+pyproj
+pyyaml

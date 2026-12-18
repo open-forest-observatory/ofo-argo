@@ -1,0 +1,18 @@
+# Team-wide shared storage, mounted read-write at /ofo-share in every workspace from the `focal`
+# template. CephFS (ReadWriteMany), so all workspaces can mount it at once from any node.
+# rook-cephfs is the same Ceph cluster ("rook", US West) as the rook-ceph-block home disks.
+# Created once, outside the template, so deleting workspaces or the template never deletes it.
+# Not backed up by NRP. See README "Shared storage".
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ofo-share
+  namespace: ucdavis-focal
+  labels:
+    app.kubernetes.io/name: ofo-share
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: rook-cephfs
+  resources:
+    requests:
+      storage: 4Ti
