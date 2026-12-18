@@ -176,10 +176,10 @@ CPUs. So `cpu.max` reading `max` is expected. `htop` and `free` show the whole n
 
 Admin → Users → Create user (password login). Users can then run `coder login` and create workspaces.
 
-### 9. OFO workspace image (optional template image)
+### 9. OFO workspace image (the template's default image)
 
-The template's **Image** parameter offers the stock Coder image or the OFO image (`Dockerfile.selkies`, image
-`coder-workspace-selkies`), built from `images/workspace/`. It's built on Selkies' KDE Plasma image
+The template's **Image** parameter defaults to the OFO image (`Dockerfile.selkies`, image
+`coder-workspace-selkies`), built from `images/workspace/`; the stock Coder image is the other option. It's built on Selkies' KDE Plasma image
 (`selkies-egl-desktop`). The desktop is streamed to the browser as video, and it uses the GPU when one is attached
 (CPU/x264 encoding otherwise). The template's `selkies` module (vendored in `templates/focal/modules/selkies/`, see its `UPSTREAM.md`) starts it and adds the **Selkies** app, opening in a browser tab. In this image
 `sudo` is a fakeroot alias and `sudo-root` is real root; R's package installs are routed to `sudo-root`. The user is
@@ -226,7 +226,7 @@ kubectl create secret generic agisoft-license -n $NS --from-literal=license_serv
    The value is `host:port` (port 5842). The Python module reads `AGISOFT_FLS`, and the startup script writes the
    GUI's `/opt/metashape-pro/server.lic` from it. The license server must be reachable from NRP. Metashape 2.x needs
    Agisoft's newer license server, not RLM.
-4. Re-push the template (step 6). Pick the OFO image when creating a workspace, or switch an existing one in its
+4. Re-push the template (step 6). New workspaces get the OFO image by default; switch an existing one in its
    Settings → Parameters. The home directory is kept. The **OFO image tag** parameter defaults to `latest`, which
    exists only after a build on main. To test a branch's image, enter its branch tag (e.g. `dy-nrp-coder`) or a
    `sha-<commit>` tag.
@@ -313,9 +313,10 @@ network-backed virtual disk that only its own workspace can attach.
 
 - **Lifecycle:** it's created once with `kubectl apply` (setup step 6), not by the template, so deleting a workspace
   or the template never touches it.
-- **Permissions:** every workspace runs as UID/GID 1000, so everyone can read and write everyone's files. The pod's
-  `fs_group_change_policy = "OnRootMismatch"` gives the volume group 1000 on first mount, without re-chowning
-  every file on later starts.
+- **Permissions:** every workspace runs as UID/GID 1000, so everyone can read and write everyone's files. CephFS
+  ignores the pod's `fsGroup`, so a new volume's top folder is `root:root 755` (read-only to workspaces). The OFO
+  image's start command fixes that with a non-recursive `sudo-root chown ubuntu:ubuntu /ofo-share`. A workspace
+  on the stock Coder image doesn't, but once any OFO workspace has started, the share is writable for all.
 - **Not backed up** by NRP. Keep originals of important data elsewhere (rclone is installed).
 - **Good for** shared data, scripts and outputs. **Not for** files that several workspaces write at the same moment
   (SQLite databases, a Python env in use from two workspaces); file locking over CephFS is unreliable for that.

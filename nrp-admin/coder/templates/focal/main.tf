@@ -109,17 +109,17 @@ data "coder_parameter" "image" {
   display_name = "Image"
   description  = "Container image. Switching keeps your home directory."
   type         = "string"
-  default      = "codercom/enterprise-base:ubuntu"
+  default      = "ghcr.io/open-forest-observatory/coder-workspace-selkies"
   mutable      = true
-  option {
-    name  = "Ubuntu stock image (terminal + code-server)"
-    value = "codercom/enterprise-base:ubuntu"
-  }
   option {
     # Built from nrp-admin/coder/images/workspace by GitHub Actions: OFO tools on Selkies' KDE Plasma
     # desktop image (uses the GPU if one is attached).
     name  = "OFO dev image with Ubuntu 26.04 and KDE desktop (Selkies remote desktop)"
     value = "ghcr.io/open-forest-observatory/coder-workspace-selkies"
+  }
+  option {
+    name  = "Ubuntu stock image (terminal + code-server)"
+    value = "codercom/enterprise-base:ubuntu"
   }
 }
 
@@ -151,8 +151,10 @@ locals {
   # UID 1000 is `ubuntu` in the OFO image and `coder` in the stock Coder image.
   home_dir = local.is_ofo_image ? "/home/ubuntu" : "/home/coder"
   # Selkies image: `sudo` is a fakeroot alias, `sudo-root` is real root. Hand the (new) home volume
-  # to the user before the agent starts, as NRP's Selkies template does.
-  container_command = local.is_selkies_image ? "sudo-root chown ubuntu:ubuntu /home/ubuntu; ${coder_agent.main.init_script}" : coder_agent.main.init_script
+  # to the user before the agent starts, as NRP's Selkies template does. Same for the top folder of
+  # /ofo-share: CephFS ignores fsGroup, so a new volume's root is root:root 755. Not recursive, so it's
+  # instant; every workspace user is UID 1000, so this makes the share writable for all of them.
+  container_command = local.is_selkies_image ? "sudo-root chown ubuntu:ubuntu /home/ubuntu /ofo-share; ${coder_agent.main.init_script}" : coder_agent.main.init_script
 
   # Path at which Coder serves this workspace's path-based apps (agent name is "main").
   app_path_prefix = "/@${data.coder_workspace_owner.me.name}/${data.coder_workspace.me.name}.main/apps"
