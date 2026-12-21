@@ -102,6 +102,10 @@ spec:
       # The number of workers used for image chipping
       - name: CHIPPING_N_WORKERS
         value: 12
+      # Chips with a height or width smaller than this many pixels are not saved (passed as
+      # --image-res-min-size to chip_images.py)
+      - name: CHIPPING_IMAGE_RES_MIN_SIZE
+        value: 250
       # All *_IMAGE_TAG arguments control which image on the github container registry is used
       - name: OFO_ARGO_UTILS_IMAGE_TAG
         value: "main"
@@ -772,7 +776,8 @@ spec:
                   "{{inputs.parameters.renders-folder}}",
                   "{{inputs.parameters.output-folder}}",
                   "--n-workers", "{{workflow.parameters.CHIPPING_N_WORKERS}}",
-                  "--n-chips-per-tree", "{{inputs.parameters.max-views-per-tree}}"
+                  "--n-chips-per-tree", "{{inputs.parameters.max-views-per-tree}}",
+                  "--image-res-min-size", "{{workflow.parameters.CHIPPING_IMAGE_RES_MIN_SIZE}}",
                   ]
 
     # Run live/dead classification on chips. Predictions are stored in a JSON file mapping
