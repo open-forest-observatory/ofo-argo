@@ -410,29 +410,22 @@ spec:
             fi
             echo "[download] Parsed mesh CRS: $MESH_CRS"
 
-            # --- Determine the folder where images was located when photogrammetry was run ---
-            # Photogrammetry exports a camera file which includes absolute paths to the images.
-            # These are based on where the images were located for the photogrammetry processing
-            # workflow. We must extract this initial path so it can be replaced with one that is
-            # appropriate for this workflow.
-            # The log's "photo_path" list (under the "project:" key) holds the raw-imagery paths used
-            # when photogrammetry was run, of the form
-            # "{root}/${PROCESSED_DRONE_DATASET_ID}/photogrammetry/downloaded-raw-imagery/...". Read
-            # the config as YAML (list items only start capturing right after the "  photo_path:" key,
-            # so this can't be confused with the other "- " lists in the file, e.g. lower_offset_folders)
-            # and take the portion of its first entry before the processed-drone-dataset-id path segment.
-            FIRST_PHOTO_PATH=$(awk '
-              /^  photo_path:$/ { capture=1; next }
-              capture && /^  - / { sub(/^  - /, ""); print; exit }
-              capture { exit }
-            ' "$LOG_FILE")
+            # --- Folder where the images were located when photogrammetry was run ---
+            # The cameras file references each image by the absolute path it had during the
+            # photogrammetry run, stored as the camera's label, e.g.
+            # <camera id="0" ... label="{root}/{dataset}/photogrammetry/downloaded-raw-imagery/...">.
+            # Take the first camera's label and keep the portion up to and including
+            # "downloaded-raw-imagery". This is read from the cameras file rather than the log's
+            # "photo_path" list because runs resumed from a saved project have no photo_path, and
+            # their images keep the paths from the run that first added them.
+            FIRST_PHOTO_PATH=$(grep -m1 '<camera ' "$CAMERA_FILE" | sed -n 's/.*label="\([^"]*\)".*/\1/p' || true)
             if [ -z "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: Could not parse photo_path from log file: $LOG_FILE"
+              echo "[download] ERROR: Could not parse a camera label from cameras file: $CAMERA_FILE"
               exit 1
             fi
             PHOTOGRAMMETRY_DOWNLOAD_ROOT="${FIRST_PHOTO_PATH%%downloaded-raw-imagery/*}downloaded-raw-imagery"
             if [ "$PHOTOGRAMMETRY_DOWNLOAD_ROOT" = "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: 'downloaded-raw-imagery' not found in photo_path: $FIRST_PHOTO_PATH"
+              echo "[download] ERROR: 'downloaded-raw-imagery' not found in first camera label: $FIRST_PHOTO_PATH"
               exit 1
             fi
             echo "[download] Parsed photogrammetry download root: $PHOTOGRAMMETRY_DOWNLOAD_ROOT"
