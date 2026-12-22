@@ -158,15 +158,6 @@ spec:
         # failFast=false ensures other pairs continue if this one fails
         failFast: true
         tasks:
-          - name: download-raw-imagery
-            template: download-raw-imagery
-            arguments:
-              parameters:
-                - name: imagery-zip-urls
-                  value: "{{inputs.parameters.imagery-zip-urls}}"
-                - name: drone-ground-pair-name
-                  value: "{{inputs.parameters.drone-ground-pair-name}}"
-
           - name: download-non-image-files
             template: download-non-image-files
             arguments:
@@ -227,6 +218,19 @@ spec:
                   value: "{{tasks.detect-trees.outputs.parameters.detected-tree-crowns-file}}"
                 - name: output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/{{inputs.parameters.drone-ground-pair-name}}_matched-tree-crowns.gpkg"
+
+          # This does not directly depend on the matching step, but that is the step that is likely
+          # to fail if not enough trees are matched. Downloading raw imagery is slow and leaves
+          # orphaned files behind. So this step should wait until the matching succeeds.
+          - name: download-raw-imagery
+            template: download-raw-imagery
+            depends: "match-ground-reference-attributes.Succeeded"
+            arguments:
+              parameters:
+                - name: imagery-zip-urls
+                  value: "{{inputs.parameters.imagery-zip-urls}}"
+                - name: drone-ground-pair-name
+                  value: "{{inputs.parameters.drone-ground-pair-name}}"
 
           - name: render-instance-labels
             template: render-instance-labels
