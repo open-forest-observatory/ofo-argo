@@ -84,6 +84,13 @@ spec:
       # The stride in pixels of the tree detection tiles
       - name: TREE_DETECTION_CHIP_STRIDE
         value: 3600
+      # Matching fails if less than this fraction of the live field trees over
+      # MATCHING_FRACTION_MIN_HEIGHT (and within the drone mission bounds) match a drone tree
+      - name: MATCHING_MIN_FRACTION_MATCHED
+        value: 0.3
+      # The minimum height (m) of field trees counted when computing the fraction matched
+      - name: MATCHING_FRACTION_MIN_HEIGHT
+        value: 15.0
       # Locations on the mesh below this height are masked
       - name: RENDER_GROUND_HEIGHT_THRESHOLD
         value: 2.0
@@ -171,8 +178,8 @@ spec:
                 - name: local-dir
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}"
 
-          - name: prepare-ground-reference-data
-            template: prepare-ground-reference-data
+          - name: prepare-vector-data
+            template: prepare-vector-data
             depends: "download-non-image-files.Succeeded"
             arguments:
               parameters:
@@ -188,6 +195,10 @@ spec:
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-trees.gpkg"
                 - name: ground-reference-bounds-output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-bounds.gpkg"
+                - name: mission-metadata-file
+                  value: '{{=jsonpath(tasks["download-non-image-files"].outputs.parameters["local-files"], "$.mission_metadata")}}'
+                - name: drone-bounds-output-file
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/drone-bounds.gpkg"
 
           - name: detect-trees
             template: detect-trees
@@ -207,19 +218,25 @@ spec:
 
           - name: match-ground-reference-attributes
             template: match-ground-reference-attributes
-            depends: "detect-trees.Succeeded && prepare-ground-reference-data.Succeeded"
+            depends: "detect-trees.Succeeded && prepare-vector-data.Succeeded"
             arguments:
               parameters:
                 - name: ground-reference-trees-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-trees.gpkg"
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.ground-reference-trees-file}}"
                 - name: ground-reference-bounds-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-bounds.gpkg"
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.ground-reference-bounds-file}}"
                 - name: drone-trees-file
                   value: "{{tasks.detect-trees.outputs.parameters.detected-tree-tops-file}}"
                 - name: drone-crowns-file
                   value: "{{tasks.detect-trees.outputs.parameters.detected-tree-crowns-file}}"
                 - name: output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/{{inputs.parameters.drone-ground-pair-name}}_matched-tree-crowns.gpkg"
+                - name: drone-bounds-file
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.drone-bounds-file}}"
+                - name: min-frac-to-match
+                  value: "{{workflow.parameters.MATCHING_MIN_FRACTION_MATCHED}}"
+                - name: height-to-eval-min-frac
+                  value: "{{workflow.parameters.MATCHING_FRACTION_MIN_HEIGHT}}"
 
           # This does not directly depend on the matching step, but that is the step that is likely
           # to fail if not enough trees are matched. Downloading raw imagery is slow and leaves
@@ -619,7 +636,10 @@ spec:
     # It first checks that the registration file contains the x and y shifts and the CRS they are in. If so,
     # it extracts the appropriate subset of ground reference trees and plot bounds and then shifts them based on the
     # shift contained in the registration file. Finally, these files are written out.
-    - name: prepare-ground-reference-data
+
+    # This also copies the drone mission bounds and optionally subsets to the "high nadir" bounds if derived from
+    # a paired photogrammetry mission.
+    - name: prepare-vector-data
       inputs:
         parameters:
           - name: ground-plot-id
@@ -628,6 +648,18 @@ spec:
           - name: registration-file
           - name: ground-reference-trees-output-file
           - name: ground-reference-bounds-output-file
+          # Mission metadata of the drone dataset, from which the drone bounds are taken
+          - name: mission-metadata-file
+          - name: drone-bounds-output-file
+      outputs:
+        # Pass on the output paths to avoid having to reconstruct them in downstream steps
+        parameters:
+          - name: ground-reference-trees-file
+            value: "{{inputs.parameters.ground-reference-trees-output-file}}"
+          - name: ground-reference-bounds-file
+            value: "{{inputs.parameters.ground-reference-bounds-output-file}}"
+          - name: drone-bounds-file
+            value: "{{inputs.parameters.drone-bounds-output-file}}"
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       script:
@@ -657,6 +689,8 @@ spec:
           registration_file = "{{inputs.parameters.registration-file}}"
           ground_reference_trees_output_file = Path("{{inputs.parameters.ground-reference-trees-output-file}}")
           ground_reference_bounds_output_file = Path("{{inputs.parameters.ground-reference-bounds-output-file}}")
+          mission_metadata_file = Path("{{inputs.parameters.mission-metadata-file}}")
+          drone_bounds_output_file = Path("{{inputs.parameters.drone-bounds-output-file}}")
 
           # First check the file to make sure the shift is present
           registration = pd.read_csv(registration_file)
@@ -693,6 +727,22 @@ spec:
           ground_reference_trees.to_file(ground_reference_trees_output_file)
           ground_reference_bounds.to_file(ground_reference_bounds_output_file)
 
+          # The drone bounds may be from either a composite mission or a single one. The metadata of a
+          # single mission has one row and no mission_type column, so it is copied as-is. The metadata
+          # of a composite mission has one row per constituent mission, so it is subset to the high
+          # nadir (mission_type == "hn") mission. Either way, it is saved out in the same folder as the
+          # other processed vector data.
+          drone_bounds = gpd.read_file(mission_metadata_file)
+          if "mission_type" in drone_bounds.columns:
+              drone_bounds = drone_bounds[drone_bounds["mission_type"] == "hn"]
+          if len(drone_bounds) != 1:
+              raise ValueError(
+                  f"Expected exactly one drone mission bounds in {mission_metadata_file} (after selecting "
+                  f"the high nadir mission of a composite), found {len(drone_bounds)}"
+              )
+          drone_bounds_output_file.parent.mkdir(exist_ok=True, parents=True)
+          drone_bounds.to_file(drone_bounds_output_file)
+
 
     # Match the ground reference and drone trees spatially. Outputs a geofile of detected crowns that have
     # a ground reference tree match, with the attributes from matching ground reference trees added.
@@ -704,6 +754,9 @@ spec:
           - name: drone-trees-file
           - name: drone-crowns-file
           - name: output-file
+          - name: drone-bounds-file
+          - name: min-frac-to-match
+          - name: height-to-eval-min-frac
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
@@ -725,6 +778,12 @@ spec:
           "{{inputs.parameters.drone-crowns-file}}",
           "{{inputs.parameters.ground-reference-bounds-file}}",
           "{{inputs.parameters.output-file}}",
+          "--drone-bounds-file",
+          "{{inputs.parameters.drone-bounds-file}}",
+          "--min-fraction-matched-trees",
+          "{{inputs.parameters.min-frac-to-match}}",
+          "--fraction-min-height",
+          "{{inputs.parameters.height-to-eval-min-frac}}"
            ]
 
 
