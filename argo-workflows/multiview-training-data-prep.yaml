@@ -234,7 +234,7 @@ spec:
 
           - name: render-instance-labels
             template: render-instance-labels
-            depends: "download-non-image-files.Succeeded && match-ground-reference-attributes.Succeeded"
+            depends: "match-ground-reference-attributes.Succeeded"
             arguments:
               parameters:
                 - name: mesh-file
@@ -283,7 +283,7 @@ spec:
 
           - name: assign-live-dead-to-crowns
             template: assign-live-dead-to-crowns
-            depends: "classify-chips-live-dead.Succeeded && match-ground-reference-attributes.Succeeded"
+            depends: "classify-chips-live-dead.Succeeded"
             arguments:
               parameters:
                 - name: input-crowns-file
@@ -295,7 +295,7 @@ spec:
 
           - name: upload-training-data
             template: upload-training-data
-            depends: "chip-images.Succeeded && assign-live-dead-to-crowns.Succeeded"
+            depends: "assign-live-dead-to-crowns.Succeeded"
             arguments:
               parameters:
                 - name: drone-ground-pair-name
