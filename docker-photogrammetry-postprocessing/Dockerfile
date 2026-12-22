@@ -1,8 +1,11 @@
 # Before upgrading this base image, see the notes in crop_raster_save_cog (postprocessing/postprocess.py)
 FROM ghcr.io/osgeo/gdal:ubuntu-small-3.8.4
 
-# Install system dependencies
+# Install system dependencies. ca-certificates is listed explicitly so it is upgraded past the
+# base image's stale bundle, which lacks roots newer CA chains rely on (e.g. the Jetstream2 S3
+# endpoint's cert chains to "SSL.com TLS RSA Root CA 2022" since its Nov 2026 renewal).
 RUN apt-get update && apt-get install -y \
+    ca-certificates \
     python3-pip \
     curl \
     unzip \
