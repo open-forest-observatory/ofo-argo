@@ -1,7 +1,8 @@
 """Collect the final per-pair shift files based on a manual review of the registration results.
 
 Takes the per-pair-data folder and a CSV with "Drone mission", "Ground plot", "Status", and
-"Photogrammetry ID" columns.
+"Photogrammetry ID" columns. This can be obtained by running the
+`argo-workflows/register-field-trees-to-CHM.yaml` workflow.
 Each row is matched to the subfolders of the input folder named
 <drone mission>-<ground plot, zero-padded to 4 digits>-*. Depending on the status:
     * Good: the automatically computed <*_shift.csv> in the subfolder is used directly
@@ -9,7 +10,7 @@ Each row is matched to the subfolders of the input folder named
       unshifted <*.gpkg> of the same stem. The shift between them is computed with
       compute_relative_translation. A "method" column set to "manual" is added.
     * No viable shift: a placeholder file is written with a "method" column set to
-      "manual: no viable shift". The format will be determined later.
+      "manual: no viable shift".
 Manual and no-viable-shift files also get a "date" column with the date (YYYY-MM-DD) the script
 was run.
 Rows with any other status are skipped with a warning. Each shift file is written to
@@ -32,8 +33,6 @@ GOOD = "Good"
 MANUALLY_SHIFTED = "Manually shifted"
 NO_VIABLE_SHIFT = "No viable shift"
 SHIFTED_SUFFIX = "_shifted"
-MANUAL_METHOD = "manual"
-NO_VIABLE_SHIFT_METHOD = "manual: no viable shift"
 
 
 def find_manually_shifted_pair(subfolder: Path) -> tuple[Path, Path]:
@@ -74,7 +73,7 @@ def write_no_viable_shift_placeholder(output_file: Path, run_date: str) -> None:
                 "estimated_shift_x": np.nan,
                 "estimated_shift_y": np.nan,
                 "shift_CRS": None,
-                "method": NO_VIABLE_SHIFT_METHOD,
+                "method": "manual: no viable shift",
                 "date": run_date,
             }
         ]
@@ -115,20 +114,11 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
     status_df["Status"] = status_df["Status"].str.strip()
     status_df["Photogrammetry ID"] = status_df["Photogrammetry ID"].str.strip()
 
-    unknown = status_df[
-        ~status_df["Status"].isin([GOOD, MANUALLY_SHIFTED, NO_VIABLE_SHIFT])
-    ]
-    if len(unknown) > 0:
-        warnings.warn(
-            f"Skipping {len(unknown)} rows with unrecognized statuses: "
-            f"{unknown['Status'].value_counts(dropna=False).to_dict()}"
-        )
-
     output_folder.mkdir(parents=True, exist_ok=True)
     written = {}
     run_date = date.today().isoformat()
 
-    for _, row in status_df.drop(unknown.index).iterrows():
+    for _, row in status_df.iterrows():
         mission = row["Drone mission"]
         plot = row["Ground plot"]
         status = row["Status"]
@@ -184,11 +174,13 @@ def main(per_pair_folder: Path, status_csv: Path, output_folder: Path) -> None:
                         f"The manual shift for {subfolder.name} is the same as the automatically "
                         "computed one. Was the shifted file edited?"
                     )
-                shift["method"] = MANUAL_METHOD
+                shift["method"] = "manual"
                 shift["date"] = run_date
                 shift.to_csv(output_file, index=False)
-            else:
+            elif status == NO_VIABLE_SHIFT:
                 write_no_viable_shift_placeholder(output_file, run_date)
+            else:
+                warnings.warn(f"Unrecognized status: {status}")
 
     print(f"Wrote {len(written)} shift files to {output_folder}")
 
