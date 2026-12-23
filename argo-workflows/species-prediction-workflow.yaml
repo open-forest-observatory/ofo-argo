@@ -66,6 +66,10 @@ spec:
         value: 3600
       - name: N_WORKERS
         value: 12
+      # Chips with a height or width smaller than this many pixels are not saved (passed as
+      # --image-res-min-size to chip_images.py). Trees with no chips get no prediction.
+      - name: CHIPPING_IMAGE_RES_MIN_SIZE
+        value: 250
       - name: OFO_ARGO_UTILS_IMAGE_TAG
         value: "main"
       - name: TREE_DETECTION_FRAMEWORK_IMAGE_TAG
@@ -563,7 +567,8 @@ spec:
                   "{{inputs.parameters.images-folder}}",
                   "{{inputs.parameters.renders-folder}}",
                   "{{inputs.parameters.output-folder}}",
-                  "--n-workers", "{{workflow.parameters.N_WORKERS}}"
+                  "--n-workers", "{{workflow.parameters.N_WORKERS}}",
+                  "--image-res-min-size", "{{workflow.parameters.CHIPPING_IMAGE_RES_MIN_SIZE}}",
                   ]
 
     - name: classify-chips

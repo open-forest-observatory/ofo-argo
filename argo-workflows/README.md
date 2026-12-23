@@ -75,6 +75,8 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`N_WORKERS`** (default: `12`): Number of parallel workers used when chipping the images.
 
+- **`CHIPPING_IMAGE_RES_MIN_SIZE`** (default: `250`): Chips with a height or width smaller than this many pixels are not saved, as in the training data prep workflow. Trees with no chips left get empty prediction values.
+
 - **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the imagery and upload the outputs.
 
 - **`TREE_DETECTION_FRAMEWORK_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-detection-framework Docker image, used for tree detection.
