@@ -200,10 +200,11 @@ You directly specifies which field-drone pairs to process in a two column csv fi
 
 ### Steps
 The workflow completes the following steps.
-- Downloads the zipped imagery, photogrammetry products, and the shift between the photogrammetry and field data.
+- Downloads the photogrammetry products, drone mission boundary, and the shift between the photogrammetry and field data.
 - Detect the tree tops and tree crowns from the drone CHM.
 - Shifts the field trees to match the tree tops.
-- Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`.
+- Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`. This step will fail if insufficient matches are identified.
+- Download the zipped drone images and extract them.
 - Renders the crown's `unique_id` to the perspective of each image.
 - Crops out each individual tree. This step also masks the background with gray.
 - Generate per-view predictions of live vs. dead with the provided pretrained computer vision model.
