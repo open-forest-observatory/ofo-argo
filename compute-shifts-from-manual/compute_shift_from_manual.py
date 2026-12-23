@@ -26,7 +26,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
 from tree_registration_and_matching.utils import compute_relative_translation
 
 GOOD = "Good"
