@@ -633,12 +633,15 @@ spec:
                 ]
 
     # This script takes in the full file of ground reference trees and plot bounds and the registration file.
-    # It first checks that the registration file contains the x and y shifts and the CRS they are in. If so,
-    # it extracts the appropriate subset of ground reference trees and plot bounds and then shifts them based on the
-    # shift contained in the registration file. Finally, these files are written out.
+    # It first checks that the registration file contains the x and y shifts and the CRS they are in.
+    # If a good shift is not found, the registration algorithm or human annotator should have provided
+    # only nan entries for these fields.
+    # If the shift is provided, this step extracts the appropriate subset of ground reference trees
+    # and plot bounds based on the plot id and then shifts them based on the shift contained in the
+    # registration file. Finally, these files are written out.
 
-    # This also copies the drone mission bounds and optionally subsets to the "high nadir" bounds if derived from
-    # a paired photogrammetry mission.
+    # This also copies the drone mission bounds and optionally subsets to the "high nadir" bounds if
+    # derived from a paired photogrammetry mission.
     - name: prepare-vector-data
       inputs:
         parameters:
@@ -692,7 +695,7 @@ spec:
           mission_metadata_file = Path("{{inputs.parameters.mission-metadata-file}}")
           drone_bounds_output_file = Path("{{inputs.parameters.drone-bounds-output-file}}")
 
-          # First check the file to make sure the shift is present
+          # First check the file to make sure the shift is non-nan, indicating a valid shift
           registration = pd.read_csv(registration_file)
 
           # Extract the shifts
@@ -704,7 +707,8 @@ spec:
           if pd.isna(x_shift) or pd.isna(y_shift) or pd.isna(working_CRS):
               raise ValueError(
                   f"The registration file {registration_file} is missing a value: "
-                  f"x_shift={x_shift}, y_shift={y_shift}, working_CRS={working_CRS}"
+                  f"x_shift={x_shift}, y_shift={y_shift}, working_CRS={working_CRS}. "
+                  "A nan value likely indicates no good shift was found by the registration workflow or annotator."
               )
 
           # Read the other products, which contain the data for all plots
