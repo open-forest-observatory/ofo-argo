@@ -53,12 +53,14 @@ spec:
       - name: LD_MODEL_PATH
       # The path to the live/dead classification model config file (.py)
       - name: LD_CONFIG_PATH
-      # Folder on S3 (starting with the bucket) containing per-mission photogrammetry products and
-      # pre-computed plot-to-drone spatial alignment shift.
+      # Folder on S3 (starting with the bucket) containing per-mission photogrammetry products,
+      # pre-computed plot-to-drone spatial alignment shift, and drone mission metadata.
       # The photogrammetry products should be at the following path:
       # s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/full/
-      # And the shift files should be at the following path:
+      # The shift files should be at the following path:
       # s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/ground-reference-shifts/{PAIR_NAME}_ground-reference-shift.csv
+      # And the mission metadata file should be at the following path:
+      # s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/metadata-mission/{PROCESSED_DRONE_DATASET_ID}_mission-metadata.gpkg
       - name: S3_PROCESSED_MISSIONS_FOLDER
         value: "ofo-public/drone/mission-composites_01"
       # Folder on S3 (starting with the bucket) where the single-mission imagery is stored. The full
@@ -82,9 +84,13 @@ spec:
       # The stride in pixels of the tree detection tiles
       - name: TREE_DETECTION_CHIP_STRIDE
         value: 3600
-      # Minimum registration shift quality score; pairs scoring below this threshold fail the task
-      - name: REGISTRATION_QUALITY_THRESHOLD
-        value: 0.5  # TODO: Set appropriate threshold based on experiments (see issue #55)
+      # Matching fails if less than this fraction of the live field trees over
+      # MATCHING_FRACTION_MIN_HEIGHT (and within the drone mission bounds) match a drone tree
+      - name: MATCHING_MIN_FRACTION_MATCHED
+        value: 0.3
+      # The minimum height (m) of field trees counted when computing the fraction matched
+      - name: MATCHING_FRACTION_MIN_HEIGHT
+        value: 15.0
       # Locations on the mesh below this height are masked
       - name: RENDER_GROUND_HEIGHT_THRESHOLD
         value: 2.0
@@ -105,6 +111,10 @@ spec:
       # The number of workers used for image chipping
       - name: CHIPPING_N_WORKERS
         value: 12
+      # Chips with a height or width smaller than this many pixels are not saved (passed as
+      # --image-res-min-size to chip_images.py)
+      - name: CHIPPING_IMAGE_RES_MIN_SIZE
+        value: 250
       # All *_IMAGE_TAG arguments control which image on the github container registry is used
       - name: OFO_ARGO_UTILS_IMAGE_TAG
         value: "main"
@@ -114,11 +124,9 @@ spec:
         value: "main"
       - name: TRAM_IMAGE_TAG
         value: "main"
-      - name: CV_UTILS_IMAGE_TAG
-        value: "main"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
-      - name: TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG
+      - name: TCF_IMAGE_TAG
         value: "main"
 
   volumes:
@@ -159,15 +167,6 @@ spec:
         # failFast=false ensures other pairs continue if this one fails
         failFast: true
         tasks:
-          - name: download-raw-imagery
-            template: download-raw-imagery
-            arguments:
-              parameters:
-                - name: imagery-zip-urls
-                  value: "{{inputs.parameters.imagery-zip-urls}}"
-                - name: drone-ground-pair-name
-                  value: "{{inputs.parameters.drone-ground-pair-name}}"
-
           - name: download-non-image-files
             template: download-non-image-files
             arguments:
@@ -179,8 +178,8 @@ spec:
                 - name: local-dir
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}"
 
-          - name: prepare-ground-reference-data
-            template: prepare-ground-reference-data
+          - name: prepare-vector-data
+            template: prepare-vector-data
             depends: "download-non-image-files.Succeeded"
             arguments:
               parameters:
@@ -192,12 +191,14 @@ spec:
                   value: "{{workflow.parameters.GROUND_REFERENCE_PLOTS_FILE}}"
                 - name: registration-file
                   value: '{{=jsonpath(tasks["download-non-image-files"].outputs.parameters["local-files"], "$.registration")}}'
-                - name: registration-quality-threshold
-                  value: "{{workflow.parameters.REGISTRATION_QUALITY_THRESHOLD}}"
                 - name: ground-reference-trees-output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-trees.gpkg"
                 - name: ground-reference-bounds-output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-bounds.gpkg"
+                - name: mission-metadata-file
+                  value: '{{=jsonpath(tasks["download-non-image-files"].outputs.parameters["local-files"], "$.mission_metadata")}}'
+                - name: drone-bounds-output-file
+                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/drone-bounds.gpkg"
 
           - name: detect-trees
             template: detect-trees
@@ -217,23 +218,42 @@ spec:
 
           - name: match-ground-reference-attributes
             template: match-ground-reference-attributes
-            depends: "detect-trees.Succeeded && prepare-ground-reference-data.Succeeded"
+            depends: "detect-trees.Succeeded && prepare-vector-data.Succeeded"
             arguments:
               parameters:
                 - name: ground-reference-trees-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-trees.gpkg"
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.ground-reference-trees-file}}"
                 - name: ground-reference-bounds-file
-                  value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/ground-reference-bounds.gpkg"
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.ground-reference-bounds-file}}"
                 - name: drone-trees-file
                   value: "{{tasks.detect-trees.outputs.parameters.detected-tree-tops-file}}"
                 - name: drone-crowns-file
                   value: "{{tasks.detect-trees.outputs.parameters.detected-tree-crowns-file}}"
                 - name: output-file
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/{{inputs.parameters.drone-ground-pair-name}}_matched-tree-crowns.gpkg"
+                - name: drone-bounds-file
+                  value: "{{tasks.prepare-vector-data.outputs.parameters.drone-bounds-file}}"
+                - name: min-frac-to-match
+                  value: "{{workflow.parameters.MATCHING_MIN_FRACTION_MATCHED}}"
+                - name: height-to-eval-min-frac
+                  value: "{{workflow.parameters.MATCHING_FRACTION_MIN_HEIGHT}}"
+
+          # This does not directly depend on the matching step, but that is the step that is likely
+          # to fail if not enough trees are matched. Downloading raw imagery is slow and leaves
+          # orphaned files behind. So this step should wait until the matching succeeds.
+          - name: download-raw-imagery
+            template: download-raw-imagery
+            depends: "match-ground-reference-attributes.Succeeded"
+            arguments:
+              parameters:
+                - name: imagery-zip-urls
+                  value: "{{inputs.parameters.imagery-zip-urls}}"
+                - name: drone-ground-pair-name
+                  value: "{{inputs.parameters.drone-ground-pair-name}}"
 
           - name: render-instance-labels
             template: render-instance-labels
-            depends: "download-non-image-files.Succeeded && match-ground-reference-attributes.Succeeded"
+            depends: "match-ground-reference-attributes.Succeeded"
             arguments:
               parameters:
                 - name: mesh-file
@@ -282,7 +302,7 @@ spec:
 
           - name: assign-live-dead-to-crowns
             template: assign-live-dead-to-crowns
-            depends: "classify-chips-live-dead.Succeeded && match-ground-reference-attributes.Succeeded"
+            depends: "classify-chips-live-dead.Succeeded"
             arguments:
               parameters:
                 - name: input-crowns-file
@@ -294,7 +314,7 @@ spec:
 
           - name: upload-training-data
             template: upload-training-data
-            depends: "chip-images.Succeeded && assign-live-dead-to-crowns.Succeeded"
+            depends: "assign-live-dead-to-crowns.Succeeded"
             arguments:
               parameters:
                 - name: drone-ground-pair-name
@@ -405,6 +425,25 @@ spec:
             done
             echo "[download] All 5 photogrammetry files verified."
 
+            # --- Drone mission metadata ---
+            # Expected at e.g.
+            # s3:ofo-public/drone/mission-composites_01/000010_000011/metadata-mission/000010_000011_mission-metadata.gpkg
+            MISSION_METADATA_DIR="${BASE_DIR}/metadata-mission"
+            MISSION_METADATA_FILENAME="${PROCESSED_DRONE_DATASET_ID}_mission-metadata.gpkg"
+            MISSION_METADATA_FILE="${MISSION_METADATA_DIR}/${MISSION_METADATA_FILENAME}"
+            S3_MISSION_METADATA="s3:{{workflow.parameters.S3_PROCESSED_MISSIONS_FOLDER}}/${PROCESSED_DRONE_DATASET_ID}/metadata-mission/${MISSION_METADATA_FILENAME}"
+            echo "[rclone] Downloading mission metadata: $S3_MISSION_METADATA"
+            mkdir -p "$MISSION_METADATA_DIR"
+            rclone copyto "$S3_MISSION_METADATA" "$MISSION_METADATA_FILE" \
+              --retries 5 --retries-sleep=15s \
+              --stats 15s --stats-log-level NOTICE
+
+            if [ ! -f "$MISSION_METADATA_FILE" ]; then
+              echo "[download] ERROR: Mission metadata file not found: $MISSION_METADATA_FILE"
+              exit 1
+            fi
+            echo "[download] Mission metadata file verified."
+
             # --- Mesh CRS (parsed from the photogrammetry log) ---
             MESH_CRS=$(grep "project_crs:" "$LOG_FILE" | head -n1 | sed 's/.*EPSG::\([0-9]*\).*/\1/')
             if [ -z "$MESH_CRS" ]; then
@@ -413,29 +452,22 @@ spec:
             fi
             echo "[download] Parsed mesh CRS: $MESH_CRS"
 
-            # --- Determine the folder where images was located when photogrammetry was run ---
-            # Photogrammetry exports a camera file which includes absolute paths to the images.
-            # These are based on where the images were located for the photogrammetry processing
-            # workflow. We must extract this initial path so it can be replaced with one that is
-            # appropriate for this workflow.
-            # The log's "photo_path" list (under the "project:" key) holds the raw-imagery paths used
-            # when photogrammetry was run, of the form
-            # "{root}/${PROCESSED_DRONE_DATASET_ID}/photogrammetry/downloaded-raw-imagery/...". Read
-            # the config as YAML (list items only start capturing right after the "  photo_path:" key,
-            # so this can't be confused with the other "- " lists in the file, e.g. lower_offset_folders)
-            # and take the portion of its first entry before the processed-drone-dataset-id path segment.
-            FIRST_PHOTO_PATH=$(awk '
-              /^  photo_path:$/ { capture=1; next }
-              capture && /^  - / { sub(/^  - /, ""); print; exit }
-              capture { exit }
-            ' "$LOG_FILE")
+            # --- Folder where the images were located when photogrammetry was run ---
+            # The cameras file references each image by the absolute path it had during the
+            # photogrammetry run, stored as the camera's label, e.g.
+            # <camera id="0" ... label="{root}/{dataset}/photogrammetry/downloaded-raw-imagery/...">.
+            # Take the first camera's label and keep the portion up to and including
+            # "downloaded-raw-imagery". This is read from the cameras file rather than the log's
+            # "photo_path" list because runs resumed from a saved project have no photo_path, and
+            # their images keep the paths from the run that first added them.
+            FIRST_PHOTO_PATH=$(grep -m1 '<camera ' "$CAMERA_FILE" | sed -n 's/.*label="\([^"]*\)".*/\1/p' || true)
             if [ -z "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: Could not parse photo_path from log file: $LOG_FILE"
+              echo "[download] ERROR: Could not parse a camera label from cameras file: $CAMERA_FILE"
               exit 1
             fi
             PHOTOGRAMMETRY_DOWNLOAD_ROOT="${FIRST_PHOTO_PATH%%downloaded-raw-imagery/*}downloaded-raw-imagery"
             if [ "$PHOTOGRAMMETRY_DOWNLOAD_ROOT" = "$FIRST_PHOTO_PATH" ]; then
-              echo "[download] ERROR: 'downloaded-raw-imagery' not found in photo_path: $FIRST_PHOTO_PATH"
+              echo "[download] ERROR: 'downloaded-raw-imagery' not found in first camera label: $FIRST_PHOTO_PATH"
               exit 1
             fi
             echo "[download] Parsed photogrammetry download root: $PHOTOGRAMMETRY_DOWNLOAD_ROOT"
@@ -455,8 +487,8 @@ spec:
             echo "[download] Registration shift file verified."
 
             # Write downloaded file paths for use by downstream steps
-            printf '{"camera":"%s","chm":"%s","dtm":"%s","mesh":"%s", "registration": "%s"}' \
-              "$CAMERA_FILE" "$CHM_FILE" "$DTM_FILE" "$MESH_FILE" "${SHIFT_DIR}/$SHIFT_FILENAME" \
+            printf '{"camera":"%s","chm":"%s","dtm":"%s","mesh":"%s", "registration": "%s", "mission_metadata": "%s"}' \
+              "$CAMERA_FILE" "$CHM_FILE" "$DTM_FILE" "$MESH_FILE" "${SHIFT_DIR}/$SHIFT_FILENAME" "$MISSION_METADATA_FILE" \
               > /tmp/local-files.json
             echo "[download] File paths written to /tmp/local-files.json"
 
@@ -601,19 +633,36 @@ spec:
                 ]
 
     # This script takes in the full file of ground reference trees and plot bounds and the registration file.
-    # The first check is be whether the registration file passes the quality check. If so, it
-    # extracts the appropriate subset of ground reference trees and plot bounds and then shifts them based on the
-    # shift contained in the registration file. Finally, these files are written out.
-    - name: prepare-ground-reference-data
+    # It first checks that the registration file contains the x and y shifts and the CRS they are in.
+    # If a good shift is not found, the registration algorithm or human annotator should have provided
+    # only nan entries for these fields.
+    # If the shift is provided, this step extracts the appropriate subset of ground reference trees
+    # and plot bounds based on the plot id and then shifts them based on the shift contained in the
+    # registration file. Finally, these files are written out.
+
+    # This also copies the drone mission bounds and optionally subsets to the "high nadir" bounds if
+    # derived from a paired photogrammetry mission.
+    - name: prepare-vector-data
       inputs:
         parameters:
           - name: ground-plot-id
           - name: ground-reference-trees-file
           - name: ground-reference-bounds-file
           - name: registration-file
-          - name: registration-quality-threshold
           - name: ground-reference-trees-output-file
           - name: ground-reference-bounds-output-file
+          # Mission metadata of the drone dataset, from which the drone bounds are taken
+          - name: mission-metadata-file
+          - name: drone-bounds-output-file
+      outputs:
+        # Pass on the output paths to avoid having to reconstruct them in downstream steps
+        parameters:
+          - name: ground-reference-trees-file
+            value: "{{inputs.parameters.ground-reference-trees-output-file}}"
+          - name: ground-reference-bounds-file
+            value: "{{inputs.parameters.ground-reference-bounds-output-file}}"
+          - name: drone-bounds-file
+            value: "{{inputs.parameters.drone-bounds-output-file}}"
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       script:
@@ -641,17 +690,26 @@ spec:
           ground_reference_trees_file = "{{inputs.parameters.ground-reference-trees-file}}"
           ground_reference_bounds_file = "{{inputs.parameters.ground-reference-bounds-file}}"
           registration_file = "{{inputs.parameters.registration-file}}"
-          registration_quality_threshold = float("{{inputs.parameters.registration-quality-threshold}}")
           ground_reference_trees_output_file = Path("{{inputs.parameters.ground-reference-trees-output-file}}")
           ground_reference_bounds_output_file = Path("{{inputs.parameters.ground-reference-bounds-output-file}}")
+          mission_metadata_file = Path("{{inputs.parameters.mission-metadata-file}}")
+          drone_bounds_output_file = Path("{{inputs.parameters.drone-bounds-output-file}}")
 
-          # First check the registration quality to see if this whole step should fail
+          # First check the file to make sure the shift is non-nan, indicating a valid shift
           registration = pd.read_csv(registration_file)
 
-          # See if it passes the quality threshold
-          ratio_quality_metric = registration["ratio_quality_metric"].iloc[0]
-          if ratio_quality_metric < registration_quality_threshold:
-              raise ValueError(f"The quality metric ({ratio_quality_metric}) is less than the threshold ({registration_quality_threshold})")
+          # Extract the shifts
+          x_shift = registration["estimated_shift_x"].iloc[0]
+          y_shift = registration["estimated_shift_y"].iloc[0]
+          # And determine the shift that the CRS needs to be interpreted in
+          working_CRS = registration["shift_CRS"].iloc[0]
+
+          if pd.isna(x_shift) or pd.isna(y_shift) or pd.isna(working_CRS):
+              raise ValueError(
+                  f"The registration file {registration_file} is missing a value: "
+                  f"x_shift={x_shift}, y_shift={y_shift}, working_CRS={working_CRS}. "
+                  "A nan value likely indicates no good shift was found by the registration workflow or annotator."
+              )
 
           # Read the other products, which contain the data for all plots
           ground_reference_trees = gpd.read_file(ground_reference_trees_file)
@@ -660,13 +718,6 @@ spec:
           # Subset to the specified plot
           ground_reference_trees = ground_reference_trees.query("plot_id==@ground_reference_plot_id")
           ground_reference_bounds = ground_reference_bounds.query("plot_id==@ground_reference_plot_id")
-
-          # Determine the shift that the CRS needs to be interpreted in
-          working_CRS = registration["shift_CRS"].iloc[0]
-
-          # Apply the shift
-          x_shift = registration["estimated_shift_x"].iloc[0]
-          y_shift = registration["estimated_shift_y"].iloc[0]
 
           ground_reference_trees.to_crs(working_CRS, inplace=True)
           ground_reference_bounds.to_crs(working_CRS, inplace=True)
@@ -680,6 +731,22 @@ spec:
           ground_reference_trees.to_file(ground_reference_trees_output_file)
           ground_reference_bounds.to_file(ground_reference_bounds_output_file)
 
+          # The drone bounds may be from either a composite mission or a single one. The metadata of a
+          # single mission has one row and no mission_type column, so it is copied as-is. The metadata
+          # of a composite mission has one row per constituent mission, so it is subset to the high
+          # nadir (mission_type == "hn") mission. Either way, it is saved out in the same folder as the
+          # other processed vector data.
+          drone_bounds = gpd.read_file(mission_metadata_file)
+          if "mission_type" in drone_bounds.columns:
+              drone_bounds = drone_bounds[drone_bounds["mission_type"] == "hn"]
+          if len(drone_bounds) != 1:
+              raise ValueError(
+                  f"Expected exactly one drone mission bounds in {mission_metadata_file} (after selecting "
+                  f"the high nadir mission of a composite), found {len(drone_bounds)}"
+              )
+          drone_bounds_output_file.parent.mkdir(exist_ok=True, parents=True)
+          drone_bounds.to_file(drone_bounds_output_file)
+
 
     # Match the ground reference and drone trees spatially. Outputs a geofile of detected crowns that have
     # a ground reference tree match, with the attributes from matching ground reference trees added.
@@ -691,6 +758,9 @@ spec:
           - name: drone-trees-file
           - name: drone-crowns-file
           - name: output-file
+          - name: drone-bounds-file
+          - name: min-frac-to-match
+          - name: height-to-eval-min-frac
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
@@ -712,6 +782,12 @@ spec:
           "{{inputs.parameters.drone-crowns-file}}",
           "{{inputs.parameters.ground-reference-bounds-file}}",
           "{{inputs.parameters.output-file}}",
+          "--drone-bounds-file",
+          "{{inputs.parameters.drone-bounds-file}}",
+          "--min-fraction-matched-trees",
+          "{{inputs.parameters.min-frac-to-match}}",
+          "--fraction-min-height",
+          "{{inputs.parameters.height-to-eval-min-frac}}"
            ]
 
 
@@ -764,7 +840,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/cv-utils:{{workflow.parameters.CV_UTILS_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
@@ -774,12 +850,15 @@ spec:
             memory: "16Gi"
           limits:
             memory: "16Gi"
-        command: ["python", "/app/chip_images.py",
+        command: ["python",
+                  "-m",
+                  "tree_classification_framework.chip_images",
                   "{{inputs.parameters.images-folder}}",
                   "{{inputs.parameters.renders-folder}}",
                   "{{inputs.parameters.output-folder}}",
                   "--n-workers", "{{workflow.parameters.CHIPPING_N_WORKERS}}",
-                  "--n-chips-per-tree", "{{inputs.parameters.max-views-per-tree}}"
+                  "--n-chips-per-tree", "{{inputs.parameters.max-views-per-tree}}",
+                  "--image-res-min-size", "{{workflow.parameters.CHIPPING_IMAGE_RES_MIN_SIZE}}",
                   ]
 
     # Run live/dead classification on chips. Predictions are stored in a JSON file mapping
@@ -828,7 +907,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TREE_CLASSIFICATION_FRAMEWORK_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data

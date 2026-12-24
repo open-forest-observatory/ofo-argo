@@ -75,17 +75,17 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`N_WORKERS`** (default: `12`): Number of parallel workers used when chipping the images.
 
+- **`CHIPPING_IMAGE_RES_MIN_SIZE`** (default: `250`): Chips with a height or width smaller than this many pixels are not saved, as in the training data prep workflow. Trees with no chips left get empty prediction values.
+
 - **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the imagery and upload the outputs.
 
 - **`TREE_DETECTION_FRAMEWORK_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-detection-framework Docker image, used for tree detection.
 
 - **`GEOGRAYPHER_IMAGE_TAG`** (default: `"main"`): Version tag for the geograypher Docker image, used to render the tree IDs.
 
-- **`CV_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the cv-utils Docker image, used to chip the images.
-
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image, used to classify the chips.
 
-- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to aggregate the per-chip predictions to trees.
+- **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to chip the images and to aggregate the per-chip predictions to trees.
 
 ## Running the workflow
 
@@ -186,7 +186,7 @@ postprocessing_02:
 ```
 
 ## Creating chips for model training
-The `species-prediction-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
+The `multiview-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
 
 ### Inputs
 #### Workflow level-inputs
@@ -202,10 +202,11 @@ You directly specifies which field-drone pairs to process in a two column csv fi
 
 ### Steps
 The workflow completes the following steps.
-- Downloads the zipped imagery, photogrammetry products, and the shift between the photogrammetry and field data.
+- Downloads the photogrammetry products, drone mission boundary, and the shift between the photogrammetry and field data. This step will fail if any files are missing or fail to download.
 - Detect the tree tops and tree crowns from the drone CHM.
-- Shifts the field trees to match the tree tops.
-- Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`.
+- Shifts the field trees to match the tree tops. This step will fail if an invalid shift file is provided.
+- Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`. This step will fail if insufficient matches are identified.
+- Download the zipped drone images and extract them.
 - Renders the crown's `unique_id` to the perspective of each image.
 - Crops out each individual tree. This step also masks the background with gray.
 - Generate per-view predictions of live vs. dead with the provided pretrained computer vision model.
