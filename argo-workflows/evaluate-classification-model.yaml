@@ -51,7 +51,7 @@ spec:
       # JSON file mapping reference attribute values to the class names to evaluate at (the ones the
       # model predicts, unless PREDICTION_CLASS_REMAPPING_FILE is set). Trees
       # whose attribute value is not a key are dropped. If empty, attribute values are used as-is.
-      - name: CLASS_REMAPPING_FILE
+      - name: REFERENCE_CLASS_REMAPPING_FILE
         value: ""
       # JSON file mapping the classes the model predicts to the class names to evaluate at. Trees whose
       # predicted class is not a key are dropped. If empty, predictions are used as-is.
@@ -178,7 +178,7 @@ spec:
                 - name: reference-attribute
                   value: "{{workflow.parameters.ATTRIBUTE_TO_EVALUATE}}"
                 - name: class-remap-file
-                  value: "{{workflow.parameters.CLASS_REMAPPING_FILE}}"
+                  value: "{{workflow.parameters.REFERENCE_CLASS_REMAPPING_FILE}}"
                 - name: prediction-class-remap-file
                   value: "{{workflow.parameters.PREDICTION_CLASS_REMAPPING_FILE}}"
                 - name: filter-dead-trees
