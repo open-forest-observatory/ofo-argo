@@ -283,7 +283,7 @@ This workflow (`evaluate-classification-model.yaml`) measures how well a trained
 
 ### Steps
 The workflow completes the following steps for each dataset in parallel.
-- **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
+- **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`, always the original labels) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
 - **Prediction**: Classify every chip with the model, using `MMPretrain` on a GPU node.
 - **Aggregation**: For each tree, take the most common prediction across all of its chips, breaking ties randomly. The result is added to the matched crowns as `species_prediction`.
 - **Evaluation**: Compare each tree's predicted class with its field reference class (`ATTRIBUTE_TO_EVALUATE`). Every matched tree must have a reference value, and every chip must belong to a matched tree; otherwise the step fails rather than silently dropping data. The trees are then filtered, matching the filtering used in training:

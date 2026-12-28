@@ -281,6 +281,9 @@ spec:
           - "{{inputs.parameters.metadata-file}}"
           - "--mission-type"
           - "{{inputs.parameters.mission-type}}"
+          # Hardcoded so that evaluation always uses the original labels, never an altered version
+          - "--matched-trees-file-suffix"
+          - "_matched-trees.gpkg"
         env:
           - name: S3_PROVIDER
             valueFrom:
