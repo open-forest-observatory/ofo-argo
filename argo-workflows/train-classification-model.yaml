@@ -309,14 +309,14 @@ spec:
         feature.node.kubernetes.io/workload-type: cpu
       script:
         image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
-        # All the sampled chips are loaded at once, and the standard deviation needs about 9 bytes per
-        # pixel value: around 4 GiB for 400 chips, varying with the size of the chips drawn
+        # Chips are read one at a time, so this needs about 0.4 GiB (measured with 130,000 chips).
+        # Older images, which load all the sampled chips at once, need over 4 GiB.
         resources:
           requests:
             cpu: 1
-            memory: "8Gi"
+            memory: "1Gi"
           limits:
-            memory: "8Gi"
+            memory: "2Gi"
         volumeMounts:
           - name: data
             mountPath: /data
