@@ -7,7 +7,8 @@ writes the following for each drone-plot pair:
     {s3_folder}/{dataset_id}/{dataset_id}_matched-trees.gpkg
     {s3_folder}/{dataset_id}/chips/{mission_id}_images.zip  (one zip per constituent mission)
 
-The metadata file is copied to --metadata-file. The chip zips are downloaded into --chips-dir,
+The metadata file is copied to --metadata-file. A different version of it, stored next to the original,
+can be selected with --matched-trees-file-suffix. The chip zips are downloaded into --chips-dir,
 extracted in place, and then deleted.
 
 Usage:
@@ -16,7 +17,8 @@ Usage:
         --dataset-id 000004_000005_0010 \
         --chips-dir /data/.../chips \
         --metadata-file /data/.../matched-trees.gpkg \
-        [--mission-type {all,nadir,oblique}]
+        [--mission-type {all,nadir,oblique}] \
+        [--matched-trees-file-suffix _matched-trees.gpkg]
 
 S3 credentials are read from the environment variables documented in rclone_utils.py.
 """
@@ -28,6 +30,7 @@ from pathlib import Path
 from rclone_utils import rclone, s3_remote, unzip_and_delete
 
 MISSION_TYPES = ("all", "nadir", "oblique")
+DEFAULT_MATCHED_TREES_FILE_SUFFIX = "_matched-trees.gpkg"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
 
 
@@ -76,6 +79,7 @@ def download_chipped_dataset(
     chips_dir: Path,
     metadata_file: Path,
     mission_type: str = "all",
+    matched_trees_file_suffix: str = DEFAULT_MATCHED_TREES_FILE_SUFFIX,
 ) -> None:
     """
     Download the per-tree metadata and the chips for one dataset.
@@ -86,6 +90,7 @@ def download_chipped_dataset(
         chips_dir: Local folder that the chip zips are downloaded to and extracted in
         metadata_file: Local path to write the per-tree metadata (.gpkg) to
         mission_type: Which chips to download. See chip_zip_pattern().
+        matched_trees_file_suffix: End of the metadata file's name on S3, after the dataset ID
 
     Raises:
         FileNotFoundError: If the metadata or any chips are missing after the download
@@ -98,7 +103,7 @@ def download_chipped_dataset(
     metadata_file.parent.mkdir(parents=True, exist_ok=True)
     rclone(
         "copyto",
-        s3_remote(f"{dataset_s3_folder}/{dataset_id}_matched-trees.gpkg"),
+        s3_remote(f"{dataset_s3_folder}/{dataset_id}{matched_trees_file_suffix}"),
         str(metadata_file),
     )
     if not metadata_file.is_file():
@@ -167,6 +172,11 @@ def parse_args():
         default="all",
         choices=MISSION_TYPES,
         help="Which chips to download. Only applies to paired-mission datasets. (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--matched-trees-file-suffix",
+        default=DEFAULT_MATCHED_TREES_FILE_SUFFIX,
+        help="End of the per-tree metadata file's name on S3, after the dataset ID. (default: %(default)s)",
     )
     return parser.parse_args()
 

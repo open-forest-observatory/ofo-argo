@@ -118,7 +118,8 @@ python3 /app/download_chipped_dataset.py \
   --dataset-id 000004_000005_0010 \
   --chips-dir /data/.../chips \
   --metadata-file /data/.../matched-trees.gpkg \
-  [--mission-type {all,nadir,oblique}]
+  [--mission-type {all,nadir,oblique}] \
+  [--matched-trees-file-suffix _matched-trees.gpkg]
 ```
 
 **Arguments:**
@@ -127,6 +128,7 @@ python3 /app/download_chipped_dataset.py \
 - `--chips-dir`: Local folder the chips are extracted into.
 - `--metadata-file`: Local path the metadata `.gpkg` is written to.
 - `--mission-type` (default `all`): Download only the `nadir` or `oblique` chips of a paired dataset. All chips are always downloaded for single-mission datasets.
+- `--matched-trees-file-suffix` (default `_matched-trees.gpkg`): End of the metadata file's name on S3, after the dataset ID. Set it to use another version of the metadata stored next to the original.
 
 S3 credentials are read from the same environment variables as `download_imagery.py`. Fails if the metadata is missing or no chips are found.
 
