@@ -53,9 +53,9 @@ spec:
         value: "/data/argo-output/temp-dir"
       - name: TRAINING_DATA_PATH_S3
         value: "ofo-public/drone/training-data_01"
-      # The per-tree metadata of each dataset is read from <dataset_id><MATCHED_TREES_FILE_SUFFIX>
+      # The per-tree metadata of each dataset is read from <dataset_id><MATCHED_TREES_FILE_SUFFIX>,
+      # e.g. "_matched-trees.gpkg". No default, so the choice of labels is always explicit.
       - name: MATCHED_TREES_FILE_SUFFIX
-        value: "_matched-trees.gpkg"
       - name: MODEL_CONFIG_PATH
       - name: TRAINING_EPOCHS
         value: "10"
