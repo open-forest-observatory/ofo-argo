@@ -129,8 +129,10 @@ spec:
         value: "main"
       - name: GEOGRAYPHER_IMAGE_TAG
         value: "main"
-      - name: TREE_DETECTION_FRAMEWORK_IMAGE_TAG
-        value: "main"
+      # The TDF image defaults to a CPU-only image since that is all that's required for geometric
+      # tree detection
+      - name: TDF_IMAGE_TAG
+        value: "main-cpu"
       - name: TRAM_IMAGE_TAG
         value: "main"
       - name: MMPRETRAIN_IMAGE_TAG
@@ -612,7 +614,7 @@ spec:
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
-        image: ghcr.io/open-forest-observatory/tree-detection-framework:{{workflow.parameters.TREE_DETECTION_FRAMEWORK_IMAGE_TAG}}
+        image: ghcr.io/open-forest-observatory/tree-detection-framework:{{workflow.parameters.TDF_IMAGE_TAG}}
         volumeMounts:
           - name: data
             mountPath: /data
