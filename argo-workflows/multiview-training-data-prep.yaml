@@ -84,6 +84,15 @@ spec:
       # The stride in pixels of the tree detection tiles
       - name: TREE_DETECTION_CHIP_STRIDE
         value: 3600
+      # The radius (in meters) of the Gaussian blur to apply to the CHM before detecting trees
+      - name: TREE_DETECTION_RASTER_BLUR_SIGMA
+        value: 0.0
+      # The pixel size (in meters) to resample the CHM to prior to tree detection
+      - name: TREE_DETECTION_RESOLUTION
+        value: 0.12
+      # Trees with tree tops within this distance (in meters) of the edge of the CHM are suppressed
+      - name: TREE_DETECTION_EDGE_SUPPRESSION_METERS
+        value: 10
       # Matching fails if less than this fraction of the live field trees over
       # MATCHING_FRACTION_MIN_HEIGHT (and within the drone mission bounds) match a drone tree
       - name: MATCHING_MIN_FRACTION_MATCHED
@@ -215,6 +224,12 @@ spec:
                   value: "{{workflow.parameters.TREE_DETECTION_CHIP_SIZE}}"
                 - name: chip-stride
                   value: "{{workflow.parameters.TREE_DETECTION_CHIP_STRIDE}}"
+                - name: raster-blur-sigma
+                  value: "{{workflow.parameters.TREE_DETECTION_RASTER_BLUR_SIGMA}}"
+                - name: resolution
+                  value: "{{workflow.parameters.TREE_DETECTION_RESOLUTION}}"
+                - name: edge-suppression-meters
+                  value: "{{workflow.parameters.TREE_DETECTION_EDGE_SUPPRESSION_METERS}}"
 
           - name: match-ground-reference-attributes
             template: match-ground-reference-attributes
@@ -582,15 +597,10 @@ spec:
           - name: detected-tree-tops-file
           - name: detected-tree-crowns-file
           - name: edge-suppression-meters
-            value: "10"
           - name: raster-blur-sigma
-            value: "0.333"
           - name: resolution
-            value: "0.12"
           - name: chip-size
-            value: "4000"
           - name: chip-stride
-            value: "3600"
       outputs:
         # Pass on the input parameters to avoid having to reconstruct them and the ponential of
         # conventions getting out of sync.
