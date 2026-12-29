@@ -59,8 +59,7 @@ spec:
       - name: MODEL_CONFIG_PATH
       - name: TRAINING_EPOCHS
         value: "100"
-      # Chips are read one by one from the shared volume, so loading is limited by the wait for each
-      # read, not by CPU. More workers read more chips at once.
+      # Number of processes that load and augment chips. Each uses up to one CPU core.
       - name: DATALOADER_WORKERS
         value: "24"
       - name: MMPRETRAIN_IMAGE_TAG
@@ -369,6 +368,12 @@ spec:
             mountPath: /data
           - name: dshm
             mountPath: /dev/shm
+        env:
+          # Without this, the Intel OpenMP library in the image pins every dataloader worker to the
+          # same CPU core, so adding workers does not make loading faster. Do not use "disabled",
+          # which crashes the workers.
+          - name: KMP_AFFINITY
+            value: "none"
         # The CPUs are for the dataloader workers. No CPU limit, so they can use more if it is free.
         resources:
           requests:
