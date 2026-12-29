@@ -58,7 +58,7 @@ spec:
       - name: MATCHED_TREES_FILE_SUFFIX
       - name: MODEL_CONFIG_PATH
       - name: TRAINING_EPOCHS
-        value: "10"
+        value: "100"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
       - name: TCF_IMAGE_TAG

@@ -270,7 +270,7 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 
 - **`MATCHED_TREES_FILE_SUFFIX`** (required): End of the name of each dataset's per-tree metadata file on S3, after the dataset ID. Use `"_matched-trees.gpkg"` for the original labels, or the suffix of another version stored next to them, e.g. `"_matched-trees_noisylabels-1.gpkg"`. Needs an `argo-workflow-utils` image whose `download_chipped_dataset.py` has `--matched-trees-file-suffix`.
 
-- **`TRAINING_EPOCHS`** (default: `"10"`): Number of epochs to train for.
+- **`TRAINING_EPOCHS`** (default: `"100"`): Number of epochs to train for. Overrides `max_epochs` in the model config.
 
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image.
 
