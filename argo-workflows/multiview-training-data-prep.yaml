@@ -100,6 +100,9 @@ spec:
       # The minimum height (m) of field trees counted when computing the fraction matched
       - name: MATCHING_FRACTION_MIN_HEIGHT
         value: 15.0
+      # Fractional tolerance for height when matching field and drone trees
+      - name: MATCHING_SEARCH_HEIGHT_PROPORTION
+        value: 0.2
       # Locations on the mesh below this height are masked
       - name: RENDER_GROUND_HEIGHT_THRESHOLD
         value: 2.0
@@ -254,6 +257,8 @@ spec:
                   value: "{{workflow.parameters.MATCHING_MIN_FRACTION_MATCHED}}"
                 - name: height-to-eval-min-frac
                   value: "{{workflow.parameters.MATCHING_FRACTION_MIN_HEIGHT}}"
+                - name: search-height-proportion
+                  value: "{{workflow.parameters.MATCHING_SEARCH_HEIGHT_PROPORTION}}"
 
           # This does not directly depend on the matching step, but that is the step that is likely
           # to fail if not enough trees are matched. Downloading raw imagery is slow and leaves
@@ -773,6 +778,7 @@ spec:
           - name: drone-bounds-file
           - name: min-frac-to-match
           - name: height-to-eval-min-frac
+          - name: search-height-proportion
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
       container:
@@ -799,7 +805,9 @@ spec:
           "--min-fraction-matched-trees",
           "{{inputs.parameters.min-frac-to-match}}",
           "--fraction-min-height",
-          "{{inputs.parameters.height-to-eval-min-frac}}"
+          "{{inputs.parameters.height-to-eval-min-frac}}",
+          "--search-height-proportion",
+          "{{inputs.parameters.search-height-proportion}}",
            ]
 
 
