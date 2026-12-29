@@ -272,6 +272,8 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 
 - **`TRAINING_EPOCHS`** (default: `"100"`): Number of epochs to train for. Overrides `max_epochs` in the model config.
 
+- **`DATALOADER_WORKERS`** (default: `"24"`): Number of processes that load chips, for training and for validation. Overrides `num_workers` in the model config. If `data_time` is most of `time` in the training log, the GPU is waiting for chips, and more workers may help.
+
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image.
 
 - **`TCF_IMAGE_TAG`** (default: `"main"`): Version tag for the tree-classification-framework Docker image, used to reorganize the chips and compute the image statistics.

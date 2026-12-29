@@ -59,6 +59,10 @@ spec:
       - name: MODEL_CONFIG_PATH
       - name: TRAINING_EPOCHS
         value: "100"
+      # Chips are read one by one from the shared volume, so loading is limited by the wait for each
+      # read, not by CPU. More workers read more chips at once.
+      - name: DATALOADER_WORKERS
+        value: "24"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
       - name: TCF_IMAGE_TAG
@@ -365,8 +369,10 @@ spec:
             mountPath: /data
           - name: dshm
             mountPath: /dev/shm
+        # The CPUs are for the dataloader workers. No CPU limit, so they can use more if it is free.
         resources:
           requests:
+            cpu: 8
             nvidia.com/gpu: 1
           limits:
             nvidia.com/gpu: 1
@@ -385,6 +391,8 @@ spec:
           - "test_dataloader.dataset.data_root={{inputs.parameters.input-imagery-dir}}"
           - "train_cfg.by_epoch=True"
           - "train_cfg.max_epochs={{inputs.parameters.training-epochs}}"
+          - "train_dataloader.num_workers={{workflow.parameters.DATALOADER_WORKERS}}"
+          - "val_dataloader.num_workers={{workflow.parameters.DATALOADER_WORKERS}}"
           - "data_preprocessor.mean={{inputs.parameters.training-mean}}"
           - "data_preprocessor.std={{inputs.parameters.training-std}}"
           # val_evaluators is a list, so index by integer
