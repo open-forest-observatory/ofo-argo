@@ -53,9 +53,15 @@ spec:
         value: "/data/argo-output/temp-dir"
       - name: TRAINING_DATA_PATH_S3
         value: "ofo-public/drone/training-data_01"
+      # The per-tree metadata of each dataset is read from <dataset_id><MATCHED_TREES_FILE_SUFFIX>,
+      # e.g. "_matched-trees.gpkg". No default, so the choice of labels is always explicit.
+      - name: MATCHED_TREES_FILE_SUFFIX
       - name: MODEL_CONFIG_PATH
       - name: TRAINING_EPOCHS
-        value: "10"
+        value: "100"
+      # Number of processes that load and augment chips. Each uses up to one CPU core.
+      - name: DATALOADER_WORKERS
+        value: "24"
       - name: MMPRETRAIN_IMAGE_TAG
         value: "main"
       - name: TCF_IMAGE_TAG
@@ -225,6 +231,8 @@ spec:
           - "{{inputs.parameters.metadata-file}}"
           - "--mission-type"
           - "{{workflow.parameters.MISSION_TYPE}}"
+          - "--matched-trees-file-suffix"
+          - "{{workflow.parameters.MATCHED_TREES_FILE_SUFFIX}}"
         env:
           - name: S3_PROVIDER
             valueFrom:
@@ -304,12 +312,14 @@ spec:
         feature.node.kubernetes.io/workload-type: cpu
       script:
         image: ghcr.io/open-forest-observatory/tree-classification-framework:{{workflow.parameters.TCF_IMAGE_TAG}}
+        # Chips are read one at a time, so this needs about 0.4 GiB (measured with 130,000 chips).
+        # Older images, which load all the sampled chips at once, need over 4 GiB.
         resources:
           requests:
             cpu: 1
-            memory: "4Gi"
+            memory: "2Gi"
           limits:
-            memory: "4Gi"
+            memory: "2Gi"
         volumeMounts:
           - name: data
             mountPath: /data
@@ -358,8 +368,16 @@ spec:
             mountPath: /data
           - name: dshm
             mountPath: /dev/shm
+        env:
+          # Without this, the Intel OpenMP library in the image pins every dataloader worker to the
+          # same CPU core, so adding workers does not make loading faster. Do not use "disabled",
+          # which crashes the workers.
+          - name: KMP_AFFINITY
+            value: "none"
+        # The CPUs are for the dataloader workers. No CPU limit, so they can use more if it is free.
         resources:
           requests:
+            cpu: 8
             nvidia.com/gpu: 1
           limits:
             nvidia.com/gpu: 1
@@ -378,6 +396,8 @@ spec:
           - "test_dataloader.dataset.data_root={{inputs.parameters.input-imagery-dir}}"
           - "train_cfg.by_epoch=True"
           - "train_cfg.max_epochs={{inputs.parameters.training-epochs}}"
+          - "train_dataloader.num_workers={{workflow.parameters.DATALOADER_WORKERS}}"
+          - "val_dataloader.num_workers={{workflow.parameters.DATALOADER_WORKERS}}"
           - "data_preprocessor.mean={{inputs.parameters.training-mean}}"
           - "data_preprocessor.std={{inputs.parameters.training-std}}"
           # val_evaluators is a list, so index by integer

@@ -48,9 +48,14 @@ spec:
       # Per-dataset evaluation results are written to RESULTS_FOLDER/{{workflow.name}}/<dataset-id>/
       - name: RESULTS_FOLDER
         value: "/data/argo-output/species-model-eval"
-      # JSON file mapping reference attribute values to the class names the model predicts. Trees
+      # JSON file mapping reference attribute values to the class names to evaluate at (the ones the
+      # model predicts, unless PREDICTION_CLASS_REMAPPING_FILE is set). Trees
       # whose attribute value is not a key are dropped. If empty, attribute values are used as-is.
-      - name: CLASS_REMAPPING_FILE
+      - name: REFERENCE_CLASS_REMAPPING_FILE
+        value: ""
+      # JSON file mapping the classes the model predicts to the class names to evaluate at. Trees whose
+      # predicted class is not a key are dropped. If empty, predictions are used as-is.
+      - name: PREDICTION_CLASS_REMAPPING_FILE
         value: ""
       - name: ATTRIBUTE_TO_EVALUATE
         value: "species_code"
@@ -173,7 +178,9 @@ spec:
                 - name: reference-attribute
                   value: "{{workflow.parameters.ATTRIBUTE_TO_EVALUATE}}"
                 - name: class-remap-file
-                  value: "{{workflow.parameters.CLASS_REMAPPING_FILE}}"
+                  value: "{{workflow.parameters.REFERENCE_CLASS_REMAPPING_FILE}}"
+                - name: prediction-class-remap-file
+                  value: "{{workflow.parameters.PREDICTION_CLASS_REMAPPING_FILE}}"
                 - name: filter-dead-trees
                   value: "{{workflow.parameters.FILTER_DEAD_TREES}}"
           - name: cleanup
@@ -274,6 +281,9 @@ spec:
           - "{{inputs.parameters.metadata-file}}"
           - "--mission-type"
           - "{{inputs.parameters.mission-type}}"
+          # Hardcoded so that evaluation always uses the original labels, never an altered version
+          - "--matched-trees-file-suffix"
+          - "_matched-trees.gpkg"
         env:
           - name: S3_PROVIDER
             valueFrom:
@@ -388,6 +398,8 @@ spec:
           - name: reference-attribute
           # JSON file remapping reference values to class names, or "" to use the values as-is
           - name: class-remap-file
+          # JSON file remapping predicted classes to class names, or "" to use the predictions as-is
+          - name: prediction-class-remap-file
           # Trees not predicted as "Live" are dropped if this is "true"
           - name: filter-dead-trees
           - name: prediction-attribute
@@ -411,7 +423,7 @@ spec:
           # Render plots without a display
           - name: MPLBACKEND
             value: "Agg"
-        # The class remap file and dead tree filter are optional flags, so build the arguments in bash
+        # The class remap files and dead tree filter are optional flags, so build the arguments in bash
         command: ["/bin/bash", "-c"]
         args:
           - |
@@ -419,6 +431,9 @@ spec:
             OPTIONAL_ARGS=()
             if [ -n "{{inputs.parameters.class-remap-file}}" ]; then
               OPTIONAL_ARGS+=(--reference-class-remap-file "{{inputs.parameters.class-remap-file}}")
+            fi
+            if [ -n "{{inputs.parameters.prediction-class-remap-file}}" ]; then
+              OPTIONAL_ARGS+=(--prediction-class-remap-file "{{inputs.parameters.prediction-class-remap-file}}")
             fi
             if [ "{{inputs.parameters.filter-dead-trees}}" = "true" ]; then
               OPTIONAL_ARGS+=(--filter-dead-trees)

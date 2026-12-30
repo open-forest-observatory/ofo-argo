@@ -7,8 +7,9 @@ writes the following for each drone-plot pair:
     {s3_folder}/{dataset_id}/{dataset_id}_matched-trees.gpkg
     {s3_folder}/{dataset_id}/chips/{mission_id}_images.zip  (one zip per constituent mission)
 
-The metadata file is copied to --metadata-file. The chip zips are downloaded into --chips-dir,
-extracted in place, and then deleted.
+The metadata file is copied to --metadata-file. --matched-trees-file-suffix selects which version of
+it to download: the original (above) or another version stored next to it. The chip zips are
+downloaded into --chips-dir, extracted in place, and then deleted.
 
 Usage:
     python3 /app/download_chipped_dataset.py \
@@ -16,6 +17,7 @@ Usage:
         --dataset-id 000004_000005_0010 \
         --chips-dir /data/.../chips \
         --metadata-file /data/.../matched-trees.gpkg \
+        --matched-trees-file-suffix _matched-trees.gpkg \
         [--mission-type {all,nadir,oblique}]
 
 S3 credentials are read from the environment variables documented in rclone_utils.py.
@@ -75,6 +77,7 @@ def download_chipped_dataset(
     dataset_id: str,
     chips_dir: Path,
     metadata_file: Path,
+    matched_trees_file_suffix: str,
     mission_type: str = "all",
 ) -> None:
     """
@@ -85,6 +88,7 @@ def download_chipped_dataset(
         dataset_id: The dataset ID (subfolder name on S3)
         chips_dir: Local folder that the chip zips are downloaded to and extracted in
         metadata_file: Local path to write the per-tree metadata (.gpkg) to
+        matched_trees_file_suffix: End of the metadata file's name on S3, after the dataset ID
         mission_type: Which chips to download. See chip_zip_pattern().
 
     Raises:
@@ -98,7 +102,7 @@ def download_chipped_dataset(
     metadata_file.parent.mkdir(parents=True, exist_ok=True)
     rclone(
         "copyto",
-        s3_remote(f"{dataset_s3_folder}/{dataset_id}_matched-trees.gpkg"),
+        s3_remote(f"{dataset_s3_folder}/{dataset_id}{matched_trees_file_suffix}"),
         str(metadata_file),
     )
     if not metadata_file.is_file():
@@ -167,6 +171,11 @@ def parse_args():
         default="all",
         choices=MISSION_TYPES,
         help="Which chips to download. Only applies to paired-mission datasets. (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--matched-trees-file-suffix",
+        required=True,
+        help="End of the per-tree metadata file's name on S3, after the dataset ID, e.g. _matched-trees.gpkg",
     )
     return parser.parse_args()
 

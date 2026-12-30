@@ -268,7 +268,11 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 
 - **`TRAINING_DATA_PATH_S3`** (default: `"ofo-public/drone/training-data_01"`): S3 path where the chipped training data is stored. Should include the bucket name and no trailing slash.
 
-- **`TRAINING_EPOCHS`** (default: `"10"`): Number of epochs to train for.
+- **`MATCHED_TREES_FILE_SUFFIX`** (required): End of the name of each dataset's per-tree metadata file on S3, after the dataset ID. Use `"_matched-trees.gpkg"` for the original labels, or the suffix of another version stored next to them, e.g. `"_matched-trees_noisylabels-1.gpkg"`.
+
+- **`TRAINING_EPOCHS`** (default: `"100"`): Number of epochs to train for. Overrides `max_epochs` in the model config.
+
+- **`DATALOADER_WORKERS`** (default: `"24"`): Number of processes that load chips, for training and for validation. Overrides `num_workers` in the model config. If `data_time` is most of `time` in the training log, the GPU is waiting for chips, and more workers may help.
 
 - **`MMPRETRAIN_IMAGE_TAG`** (default: `"main"`): Version tag for the mmpretrain Docker image.
 
@@ -281,11 +285,12 @@ This workflow (`evaluate-classification-model.yaml`) measures how well a trained
 
 ### Steps
 The workflow completes the following steps for each dataset in parallel.
-- **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
+- **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`, always the original labels) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
 - **Prediction**: Classify every chip with the model, using `MMPretrain` on a GPU node.
 - **Aggregation**: For each tree, take the most common prediction across all of its chips, breaking ties randomly. The result is added to the matched crowns as `species_prediction`.
 - **Evaluation**: Compare each tree's predicted class with its field reference class (`ATTRIBUTE_TO_EVALUATE`). Every matched tree must have a reference value, and every chip must belong to a matched tree; otherwise the step fails rather than silently dropping data. The trees are then filtered, matching the filtering used in training:
-  - The reference values are remapped with `CLASS_REMAPPING_FILE`, and trees whose value is not in the remapping are dropped.
+  - The reference values are remapped with `REFERENCE_CLASS_REMAPPING_FILE`, and trees whose value is not in the remapping are dropped.
+  - If `PREDICTION_CLASS_REMAPPING_FILE` is set, the predictions are remapped with it, and trees whose predicted class is not in the remapping are dropped.
   - If `FILTER_DEAD_TREES` is `"true"`, trees not predicted as `Live` are dropped.
   - Trees that were not visible in any chip have no prediction and are dropped.
 
@@ -313,7 +318,8 @@ For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow
 
 - **`RESULTS_FOLDER`** (default: `"/data/argo-output/species-model-eval"`): Base directory for the evaluation results. Results are saved under `RESULTS_FOLDER/<workflow-name>/<dataset-id>/`.
 
-- **`CLASS_REMAPPING_FILE`** (default: `""`): A `.json` file mapping reference attribute values to the class names the model predicts, in the same format as for training. This should normally be the file the model was trained with. Trees whose attribute value is not a key are dropped. If not provided (empty string), the reference values are compared to the predictions as-is.
+- **`REFERENCE_CLASS_REMAPPING_FILE`** (default: `""`): A `.json` file mapping reference attribute values to the class names the model predicts, in the same format as for training. This should normally be the file the model was trained with. Trees whose attribute value is not a key are dropped. If not provided (empty string), the reference values are compared to the predictions as-is.
+- **`PREDICTION_CLASS_REMAPPING_FILE`** (default: `""`): A `.json` file, in the same format, mapping the classes the model predicts to the classes to evaluate at. Use it with a matching `REFERENCE_CLASS_REMAPPING_FILE` to evaluate a model at coarser classes than it was trained on. Trees whose predicted class is not a key are dropped. If not provided (empty string), the predictions are used as-is.
 
 - **`ATTRIBUTE_TO_EVALUATE`** (default: `"species_code"`): The column of the per-tree metadata to use as the reference class.
 
