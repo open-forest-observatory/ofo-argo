@@ -317,7 +317,7 @@ spec:
         resources:
           requests:
             cpu: 1
-            memory: "1Gi"
+            memory: "2Gi"
           limits:
             memory: "2Gi"
         volumeMounts:

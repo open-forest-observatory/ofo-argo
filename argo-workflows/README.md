@@ -268,7 +268,7 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 
 - **`TRAINING_DATA_PATH_S3`** (default: `"ofo-public/drone/training-data_01"`): S3 path where the chipped training data is stored. Should include the bucket name and no trailing slash.
 
-- **`MATCHED_TREES_FILE_SUFFIX`** (required): End of the name of each dataset's per-tree metadata file on S3, after the dataset ID. Use `"_matched-trees.gpkg"` for the original labels, or the suffix of another version stored next to them, e.g. `"_matched-trees_noisylabels-1.gpkg"`. Needs an `argo-workflow-utils` image whose `download_chipped_dataset.py` has `--matched-trees-file-suffix`.
+- **`MATCHED_TREES_FILE_SUFFIX`** (required): End of the name of each dataset's per-tree metadata file on S3, after the dataset ID. Use `"_matched-trees.gpkg"` for the original labels, or the suffix of another version stored next to them, e.g. `"_matched-trees_noisylabels-1.gpkg"`.
 
 - **`TRAINING_EPOCHS`** (default: `"100"`): Number of epochs to train for. Overrides `max_epochs` in the model config.
 
