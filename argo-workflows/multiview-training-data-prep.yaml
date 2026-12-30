@@ -86,7 +86,7 @@ spec:
         value: 3600
       # The radius (in meters) of the Gaussian blur to apply to the CHM before detecting trees
       - name: TREE_DETECTION_RASTER_BLUR_SIGMA
-        value: 0.0
+        value: 0.333
       # The pixel size (in meters) to resample the CHM to prior to tree detection
       - name: TREE_DETECTION_RESOLUTION
         value: 0.12
