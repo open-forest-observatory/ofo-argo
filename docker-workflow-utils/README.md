@@ -89,15 +89,17 @@ python3 /app/determine_datasets.py /data/config_list.txt
 
 ### `download_imagery.py`
 
-Script to download folders of images from S3, given the paths of zip files. If the unzipped images are also on S3, in a `full/` folder alongside the zip file (e.g. `000001/images/full/` for `000001/images/000001_images.zip`), they are downloaded directly. Otherwise, the zip file is downloaded and unzipped. Either way, the images are then optionally filtered to a subset. It relies exclusively on environment variables to pass parameters to the script. These include the following variables.
+Script to download the images of one or more missions from S3, given the paths of the mission folders (e.g. `ofo-public/drone/missions_03/000001`). The images in each mission's `images/full/` folder are downloaded to `{DOWNLOAD_DIR}/{mission_id}_images/`, optionally filtered to a subset. It relies exclusively on environment variables to pass parameters to the script. These include the following variables.
 
-- `IMAGERY_ZIP_URLS`: JSON array of S3 paths of zip files to download, or whose unzipped images to download if available (e.g., '["bucket/path/file.zip"]'). Paths should be in format 'bucket/path/to/file.zip' without remote prefix. The S3 connection is configured via the credentials below.
+- `IMAGERY_PATHS`: JSON array of S3 paths of mission folders (e.g., '["ofo-public/drone/missions_03/000001"]'), without a remote prefix. The S3 connection is configured via the credentials below.
 - `DOWNLOAD_DIR`: Directory for downloads (e.g., '{TEMP_WORKING_DIR}/{workflow_name}/{iteration_id}/photogrammetry/downloaded-raw-imagery')
 - `S3_PROVIDER`: S3 provider for rclone (e.g., 'Ceph', 'AWS')
 - `S3_ENDPOINT`: S3 endpoint URL
 - `S3_ACCESS_KEY`: S3 access key ID
 - `S3_SECRET_KEY`: S3 secret access key
 - `S3_IMAGERY_SUBSET_PATH`: A path on the same S3 provider to a file listing the images to include, by image ID (the filename without its extension). This can be an image metadata GeoPackage (`.gpkg`) with an `image_id` column, or a text file with one ID per line. If set, only these images are downloaded, or if they are in a zip file, all other images are removed after unzipping it. If unset, all files will be retained.
+
+For backward compatibility, `IMAGERY_PATHS` can also contain paths of zip files (e.g. `ofo-public/drone/missions_03/000001/images/000001_images.zip`). If there is a `full/` folder alongside the zip file, its images are downloaded instead; otherwise the zip file is downloaded and extracted. The previous name of the variable, `IMAGERY_ZIP_URLS`, is used if `IMAGERY_PATHS` is not set.
 
 The rclone transfer and unzip logic is shared with the other download/upload scripts through `rclone_utils.py`.
 

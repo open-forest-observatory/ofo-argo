@@ -38,9 +38,9 @@ BASE_CONFIG_PATH = "/ofo-share/repos/derek/ofo-argo/photogrammetry-config-prep/c
 OUTPUT_DIR = "/ofo-share/repos/derek/ofo-argo/photogrammetry-config-prep/config-prep-runs/run-03/derived-configs"
 
 # S3 path prefix for drone mission imagery downloads.
-# The full path will be: {S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip
-# This assumes the standard OFO directory structure where each mission has an 'images' subfolder
-# containing a zip file named {mission_id}_images.zip
+# The configs refer to each mission's folder: {S3_DRONE_MISSIONS_PATH}/{mission_id}
+# This assumes the standard OFO directory structure where the images are in the 'images/full'
+# subfolder of each mission's folder
 # Note: No remote prefix needed - just bucket/path format. The S3 credentials come from the
 # cluster's s3-credentials Kubernetes secret.
 S3_DRONE_MISSIONS_PATH = "ofo-public/drone/missions_03"
@@ -100,7 +100,7 @@ def create_derived_config(
         mission_id: Mission identifier
         photo_paths: List of photo directory paths
         project_crs: UTM EPSG code string
-        s3_download_path: S3 rclone path for imagery download
+        s3_download_path: S3 path of the mission folder to download imagery from
 
     Returns:
         New config dictionary with overrides applied
@@ -108,7 +108,9 @@ def create_derived_config(
     config = copy.deepcopy(base_config)
     config["project"]["photo_path"] = photo_paths
     config["project"]["project_crs"] = project_crs
-    config["argo"]["s3_imagery_zip_download"] = s3_download_path
+    config["argo"]["s3_imagery_download"] = s3_download_path
+    # Remove the previous name of this setting, in case the base config has it
+    config["argo"].pop("s3_imagery_zip_download", None)
     return config
 
 
@@ -171,9 +173,7 @@ def main():
         photo_paths = parse_sub_mission_ids(str(sub_mission_ids_str), str(mission_id))
 
         # Generate S3 download path
-        s3_download_path = (
-            f"{S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip"
-        )
+        s3_download_path = f"{S3_DRONE_MISSIONS_PATH}/{mission_id}"
 
         # Create derived config
         derived_config = create_derived_config(

@@ -247,13 +247,20 @@ def process_config_file(config_path: str) -> Dict[str, Any]:
     # Would require: (1) download coordination/locking, (2) reference counting for cleanup,
     # (3) handling projects that start days apart. Current approach downloads per-project
     # to avoid these complexities and prevent storage issues from long-running workflows.
-    imagery_downloads = argo_config.get("s3_imagery_zip_download", [])
+    imagery_paths = argo_config.get("s3_imagery_download")
+    # BACKWARD COMPATIBILITY ONLY: this setting was previously named s3_imagery_zip_download. Its
+    # values were paths of zip files rather than mission folders, which download_imagery.py also
+    # still accepts.
+    old_imagery_paths = argo_config.get("s3_imagery_zip_download")
+    if imagery_paths and old_imagery_paths:
+        raise ValueError(
+            f"{config_path} sets both argo.s3_imagery_download and its previous name, "
+            "argo.s3_imagery_zip_download. Remove argo.s3_imagery_zip_download."
+        )
+    imagery_paths = imagery_paths or old_imagery_paths or []
     # Normalize single string to list
-    if isinstance(imagery_downloads, str):
-        imagery_downloads = [imagery_downloads] if imagery_downloads.strip() else []
-    # Ensure it's a list (handle None case)
-    if imagery_downloads is None:
-        imagery_downloads = []
+    if isinstance(imagery_paths, str):
+        imagery_paths = [imagery_paths] if imagery_paths.strip() else []
 
     # Default GPU resource (full GPU). Can be overridden per-step with MIG resources like:
     # A100-40GB: "nvidia.com/mig-1g.5gb", "nvidia.com/mig-2g.10gb", "nvidia.com/mig-3g.20gb"
@@ -274,15 +281,17 @@ def process_config_file(config_path: str) -> Dict[str, Any]:
     user_gpu_resource_default = get_nested(config, ["argo", "defaults", "gpu_resource"])
     user_gpu_count_default = get_nested(config, ["argo", "defaults", "gpu_count"])
 
-    # Apply translation logic from implementation plan
+    # Apply translation logic
     mission = {
         "project_name": project_name,
         "config": config_path,
         # S3 imagery download settings
-        # imagery_zip_downloads is a list that Argo will serialize to JSON when needed
-        "imagery_zip_downloads": imagery_downloads,
+        # imagery_paths is a list that Argo will serialize to JSON when needed
+        "imagery_paths": imagery_paths,
+        # Previous name of imagery_paths, for backward compatibility with older workflow files
+        "imagery_zip_downloads": imagery_paths,
         # Boolean flags as lowercase strings for Argo workflow conditionals
-        "imagery_download_enabled": str(len(imagery_downloads) > 0).lower(),
+        "imagery_download_enabled": str(len(imagery_paths) > 0).lower(),
         # Setup step resources
         "setup_cpu_request": (
             get_nested(config, ["argo", "setup", "cpu_request"])

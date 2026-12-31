@@ -178,7 +178,7 @@ You can create your own config list file and name it whatever you want, placing 
 
 ## Downloading imagery from S3 (optional)
 
-Instead of pre-staging imagery on the shared PVC, you can have the workflow automatically download and extract imagery zip files from S3 at runtime. This is useful for:
+Instead of pre-staging imagery on the shared PVC, you can have the workflow automatically download imagery from S3 at runtime. This is useful for:
 
 - **Cloud-native workflows**: Process imagery stored in S3 without manual uploads
 - **One-time processing**: Imagery that doesn't need to persist after the workflow
@@ -188,7 +188,7 @@ Instead of pre-staging imagery on the shared PVC, you can have the workflow auto
 
 Use this feature when:
 
-- Your imagery is already stored as zip files in S3
+- Your imagery is already stored in S3
 - You want to avoid manual file transfers to the cluster
 - You're processing imagery that won't be reused
 
@@ -196,7 +196,7 @@ Use this feature when:
 
 - Your imagery is already on the PVC (use direct paths instead)
 - You need to reprocess the same imagery multiple times (pre-staging is more efficient)
-- Your zip files are very large and bandwidth is a concern
+- Your imagery is very large and bandwidth is a concern
 
 ### Configuration
 
@@ -204,10 +204,10 @@ Add the following to the `argo:` section of your config file:
 
 ```yaml
 argo:
-  # List of S3 zip files to download (can also be a single string)
-  s3_imagery_zip_download:
-    - ofo-public/drone/missions_01/000558/images/000558_images.zip
-    - ofo-public/drone/missions_01/000559/images/000559_images.zip
+  # List of S3 mission folders to download the images of (can also be a single string)
+  s3_imagery_download:
+    - ofo-public/drone/missions_03/000558
+    - ofo-public/drone/missions_03/000559
 
   # Whether to delete downloaded imagery after workflow completes (default: true)
   cleanup_downloaded_imagery: true
@@ -215,7 +215,7 @@ argo:
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `s3_imagery_zip_download` | S3 path(s) of zip files to download. Can be a single string or a list. Format: `bucket/path/file.zip`. The S3 endpoint and credentials are configured in the cluster's `s3-credentials` Kubernetes secret. | (none) |
+| `s3_imagery_download` | S3 path(s) of mission folders to download the images of. Can be a single string or a list. Format: `bucket/path/mission_id`. The S3 endpoint and credentials are configured in the cluster's `s3-credentials` Kubernetes secret. | (none) |
 | `cleanup_downloaded_imagery` | If `true`, downloaded imagery is deleted after photogrammetry completes to free disk space | `true` |
 
 ### Path syntax: The `__DOWNLOADED__` prefix
@@ -233,31 +233,35 @@ project:
 
 The workflow automatically replaces `__DOWNLOADED__` with the actual download location before photogrammetry begins.
 
-### Zip file structure requirements
+### Folder structure
 
-The zip filename (without `.zip` extension) becomes the extraction folder name. Plan your `photo_path` entries accordingly:
+The images of each mission must be in the `images/full/` folder within its mission folder on S3. They are downloaded to a folder named `{mission_id}_images`, where the mission ID is the name of the mission folder. Plan your `photo_path` entries accordingly:
 
-**Example:** Downloading `000558_images.zip` containing:
+**Example:** Downloading `ofo-public/drone/missions_03/000558`, containing:
 ```
-000558_images.zip
-├── 000558-01/
-│   ├── IMG_0001.jpg
-│   └── IMG_0002.jpg
-└── 000558-02/
-    ├── IMG_0001.jpg
-    └── IMG_0002.jpg
+000558/
+└── images/
+    └── full/
+        ├── 000558-01/
+        │   └── 00/
+        │       ├── 000558-01_000001.JPG
+        │       └── 000558-01_000002.JPG
+        └── 000558-02/
+            └── 00/
+                └── 000558-02_000001.JPG
 ```
 
-Results in this structure after extraction:
+Results in this structure after download:
 ```
 {download_dir}/
-└── 000558_images/          ← folder name from zip filename
+└── 000558_images/          ← mission folder name, plus "_images"
     ├── 000558-01/
-    │   ├── IMG_0001.jpg
-    │   └── IMG_0002.jpg
+    │   └── 00/
+    │       ├── 000558-01_000001.JPG
+    │       └── 000558-01_000002.JPG
     └── 000558-02/
-        ├── IMG_0001.jpg
-        └── IMG_0002.jpg
+        └── 00/
+            └── 000558-02_000001.JPG
 ```
 
 Reference these paths as:
@@ -267,13 +271,17 @@ photo_path:
   - __DOWNLOADED__/000558_images/000558-02
 ```
 
+### Older configs that specify zip files
+
+This setting was previously named `s3_imagery_zip_download` and listed zip files, such as `ofo-public/drone/missions_03/000558/images/000558_images.zip`. For backward compatibility, the previous name still works, and zip files are accepted under either name. If there is a `full/` folder alongside the zip file, its images are downloaded instead. Otherwise, the zip file is downloaded and extracted to a folder with the name of the zip file, without `.zip`. Set only one of the two names in a config.
+
 ### Complete example configuration
 
 ```yaml
 argo:
   # S3 imagery download settings
-  s3_imagery_zip_download:
-    - ofo-public/drone/missions_01/000558/images/000558_images.zip
+  s3_imagery_download:
+    - ofo-public/drone/missions_03/000558
   cleanup_downloaded_imagery: true
 
   # Standard workflow settings
@@ -301,9 +309,9 @@ match_photos:
 
 ### How it works
 
-When `s3_imagery_zip_download` is specified, the workflow adds these steps before photogrammetry:
+When `s3_imagery_download` is specified, the workflow adds these steps before photogrammetry:
 
-1. **download-imagery**: Downloads each zip file from S3 using rclone and extracts it
+1. **download-imagery**: Downloads the images of each mission from S3 using rclone
 2. **transform-config**: Replaces `__DOWNLOADED__` in `photo_path` with the actual download location
 
 After all processing completes (including upload and postprocessing):

@@ -31,7 +31,9 @@ OUTPUT_DIR_DEFAULT = "/home/derek/repos/ofo-argo/photogrammetry-config-prep/conf
 # S3 path prefix for drone mission imagery downloads.
 # The full path will be: {S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip
 # This assumes the standard OFO directory structure where each mission has an 'images' subfolder
-# containing a zip file named {mission_id}_images.zip
+# containing a zip file named {mission_id}_images.zip. The under-canopy imagery is only on S3 as zip
+# files. Once it is unzipped, in an 'images/full' folder like the drone imagery, this can refer to
+# {S3_DRONE_MISSIONS_PATH}/{mission_id} instead.
 # Note: No remote prefix needed - just bucket/path format. The S3 credentials come from the
 # cluster's s3-credentials Kubernetes secret.
 S3_DRONE_MISSIONS_PATH_DEFAULT = "ofo-public/gopro"
@@ -94,7 +96,9 @@ def create_derived_config_dict(
     config = copy.deepcopy(base_config)
     config["project"]["photo_path"] = photo_paths
     config["project"]["project_crs"] = project_crs
-    config["argo"]["s3_imagery_zip_download"] = s3_download_path
+    config["argo"]["s3_imagery_download"] = s3_download_path
+    # Remove the previous name of this setting, in case the base config has it
+    config["argo"].pop("s3_imagery_zip_download", None)
     return config
 
 

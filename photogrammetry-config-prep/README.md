@@ -3,7 +3,7 @@ This script generates one derived automate-metashape config file per drone missi
 
 - `project.photo_path`: one `__DOWNLOADED__/{mission_id}_images/{sub_mission_id}` entry per sub-mission listed for the mission
 - `project.project_crs`: the UTM zone EPSG code (e.g. `EPSG::32610`) computed from the centroid of the mission polygon
-- `argo.s3_imagery_zip_download`: the S3 path of the mission's zipped imagery, `{S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip`. If the unzipped images are also on S3, in `{mission_id}/images/full/`, the workflow downloads those instead
+- `argo.s3_imagery_download`: the S3 path of the mission's folder, `{S3_DRONE_MISSIONS_PATH}/{mission_id}`. The workflow downloads the images from its `images/full/` subfolder
 
 ### Usage
 Edit the constants at the top of the script, then run it with no arguments:
@@ -22,7 +22,7 @@ Dependencies: `geopandas`, `pyyaml`, and `shapely`.
 | `PRIORITY_AREA_KML_PATH` | Optional KML file defining a priority area. Missions whose centroid falls within the area (buffered by `PRIORITY_BUFFER_DEGREES`) are listed first in `config-list.txt`. Set to `None` to disable. |
 | `PRIORITY_BUFFER_DEGREES` | Buffer around the priority area, in degrees (0.1 is roughly 10 km at mid-latitudes). |
 | `OUTPUT_DIR` | Directory where the derived configs are written. Created if it does not exist. |
-| `S3_DRONE_MISSIONS_PATH` | S3 `bucket/path` prefix under which each mission's `{mission_id}/images/{mission_id}_images.zip` is stored. No rclone remote prefix is needed; credentials come from the cluster's `s3-credentials` Kubernetes secret. |
+| `S3_DRONE_MISSIONS_PATH` | S3 `bucket/path` prefix under which each mission's folder is stored, with its images in `{mission_id}/images/full/`. No rclone remote prefix is needed; credentials come from the cluster's `s3-credentials` Kubernetes secret. |
 
 ### Creating the missions GeoPackage
 The file at `MISSIONS_GPKG_PATH` can be created with [`deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/05_get-all-mission-metadata.R`](https://github.com/open-forest-observatory/ofo-catalog-data-prep/blob/main/deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/05_get-all-mission-metadata.R) in the [ofo-catalog-data-prep](https://github.com/open-forest-observatory/ofo-catalog-data-prep) repository. That script uses `rclone` to download every `*_mission-metadata.gpkg` file from the object store and compiles them into a single mission-polygon GeoPackage (it also compiles the image-point metadata into a second one, which is not needed here). It requires an rclone remote already configured on the machine (or S3 credentials set via environment variables), and is run from the root of that repository. The output location is set by the constants in `deploy/drone-imagery-ingestion/00_set-constants.R`.

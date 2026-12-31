@@ -14,7 +14,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 
 ### Per-dataset inputs
 - **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
-- **Raw images**: The zipped images of each constituent mission, at `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`.
+- **Raw images**: The images of each constituent mission, in `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/full/`.
 - **Image subset list**: The image metadata file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/metadata-images/{dataset_name}_image-metadata.gpkg`, whose `image_id` column lists the image IDs (filenames without extension) that were used for photogrammetry. Downloaded images not in this list are deleted. This file is uploaded by `docker-workflow-utils/manually-run-utilities/generate_mission_pairs/upload_paired_metadata_by_project.py`.
 - **Values read from the photogrammetry products**: Two values are read from each dataset's photogrammetry files, so they don't need to be supplied and can differ between datasets in the same run:
   - The **mesh CRS** is the EPSG code in the log's `project_crs` (e.g. `EPSG::32610` gives `32610`). This assumes the mesh was exported in the project CRS, the same assumption made by `multiview-training-data-prep.yaml`.
@@ -25,7 +25,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 ## Steps
 The workflow completes the following steps for each dataset.
 - **Downloading photogrammetry products**: Download the mesh, cameras, CHM, DTM and log from S3, and read the mesh CRS from the log and the original image location from the cameras file.
-- **Downloading imagery**: Download and unzip the images of each constituent mission, then delete any image not in the image subset list. This runs in parallel with the steps below until chipping.
+- **Downloading imagery**: Download the images of each constituent mission that are in the image subset list. This runs in parallel with the steps below until chipping.
 - **Tree detection**: Using the two-stage geometric detector from [tree-detection-framework](https://github.com/open-forest-observatory/tree-detection-framework), first detect tree tops from the CHM and then segment the crowns with watershed. This produces a tree tops file and a tree crowns file, linked by the crown's `treetop_unique_ID` field. Detector settings other than `CHIP_SIZE` and `CHIP_STRIDE` (resolution of 0.12 m, raster blur sigma of 0.333, 10 m edge suppression, and the tree top detector's `b` and `c` coefficients) are fixed in the workflow file.
 - **Instance ID rendering**: Using [geograypher](https://github.com/open-forest-observatory/geograypher), render the `unique_ID` field of the tree crowns to the perspective of each image, using the mesh, cameras and DTM, with a 2 m ground height threshold. These renders are saved in a folder structure that parallels the input imagery.
 - **Chipping**: Crop out the view of each tree from each image and mask the background. The output has one folder of chips per input image, and within that folder each chip is named by the `unique_ID` of the tree crown that generated it.
@@ -61,7 +61,7 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`S3_DATA_FOLDER`** (default: `"drone/mission-composites_01"`): Folder within `S3_BUCKET_PUBLIC` containing the mission composite photogrammetry products and image metadata. Outputs are also written under this folder.
 
-- **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing the zipped raw imagery for each individual mission.
+- **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing a folder for each individual mission, with its raw imagery.
 
 - **`PHOTOGRAMMETRY_SUBFOLDER`** (default: `"photogrammetry_01"`): Which photogrammetry run to use. Products are downloaded from, and outputs uploaded to, this subfolder of each dataset.
 
@@ -185,7 +185,7 @@ postprocessing_02:
       min_area_threshold: 25.0
 ```
 
-## Creating chips for model training
+## Creating chips for species prediction model training
 The `multiview-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
 
 ### Inputs
@@ -198,7 +198,7 @@ You directly specifies which field-drone pairs to process in a two column csv fi
 #### Per-pairing inputs:
 - **Photogrammetry products**: The mesh file representing the 3D geometry of the scene and the cameras file representing the location and orientation of each camera is used for rendering and the CHM is used for tree detection. One set of photogrammetry data must be provided per drone mission. The photogrammetry files should be at the following path `s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/full/`. In this path, `PROCESSED_DRONE_DATASET_ID` represents the `ofo_drone_mission_id` or concatenation thereof provided as the first input column and `S3_PROCESSED_MISSIONS_FOLDER` and `PHOTOGRAMMETRY_ID` are workflow-level parameters.
 - **Plot-drone spatial registration**: The spatial shift which aligns the photogrammetry data to the field survey data. This is represented as an x-y shift associated with a specific projected CRS. The shift file should be at `s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/ground-reference-shifts/{PAIR_NAME}_ground-reference-shift.csv`. In this path, `PROCESSED_DRONE_DATASET_ID` represents the `ofo_drone_mission_id` or concatenation thereof provided as the first input column and `S3_PROCESSED_MISSIONS_FOLDER` and `PHOTOGRAMMETRY_ID` are workflow-level parameters. The `PAIR_NAME` represents the concatenation of the `PROCESSED_DRONE_DATASET_ID` and `ofo_plot_id`.
-- **Raw images**: The multiview drone images. The zipped folders of images should be found at `s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`. The `S3_IMAGERY_FOLDER` is a workflow-level parameter and the `ofo_drone_mission_id` is parsed (potentially split) from the input file.
+- **Raw images**: The multiview drone images. The images should be found in `s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/full/`. The `S3_IMAGERY_FOLDER` is a workflow-level parameter and the `ofo_drone_mission_id` is parsed (potentially split) from the input file.
 
 ### Steps
 The workflow completes the following steps.
@@ -206,7 +206,7 @@ The workflow completes the following steps.
 - Detect the tree tops and tree crowns from the drone CHM.
 - Shifts the field trees to match the tree tops. This step will fail if an invalid shift file is provided.
 - Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`. This step will fail if insufficient matches are identified.
-- Download the zipped drone images and extract them.
+- Download the drone images.
 - Renders the crown's `unique_id` to the perspective of each image.
 - Crops out each individual tree. This step also masks the background with gray.
 - Generate per-view predictions of live vs. dead with the provided pretrained computer vision model.

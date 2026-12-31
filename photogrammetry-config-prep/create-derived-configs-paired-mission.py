@@ -89,12 +89,12 @@ MISSION_METADATA_FILENAME = "metadata-missions-compiled.gpkg"
 # Subfolder of each composite's folder that --skip-existing checks for photogrammetry outputs
 PHOTOGRAMMETRY_SUBFOLDER = "photogrammetry_01"
 
-# S3 path prefix for the individual drone missions. The full path for imagery downloads will be:
-# {S3_DRONE_PATH}/{source_mission_set}/{mission_id}/images/{mission_id}_images.zip
+# S3 path prefix for the individual drone missions. The configs refer to each mission's folder:
+# {S3_DRONE_PATH}/{source_mission_set}/{mission_id}
 # The source_mission_set (e.g. missions_03) is a column of the composite images GeoPackage, so that
 # the images always come from the same folder that was used to pair the missions.
-# This assumes the standard OFO directory structure where each mission has an 'images' subfolder
-# containing a zip file named {mission_id}_images.zip
+# This assumes the standard OFO directory structure where the images are in the 'images/full'
+# subfolder of each mission's folder
 # Note: No remote prefix needed - just bucket/path format. The S3 credentials come from the
 # cluster's s3-credentials Kubernetes secret.
 S3_DRONE_PATH = "ofo-public/drone"
@@ -248,7 +248,9 @@ def create_derived_config(
     config["add_photos"]["upper_offset_folders"] = upper_offset_folders
 
     # Argo
-    config["argo"]["s3_imagery_zip_download"] = s3_download_path
+    config["argo"]["s3_imagery_download"] = s3_download_path
+    # Remove the previous name of this setting, in case the base config has it
+    config["argo"].pop("s3_imagery_zip_download", None)
     config["argo"]["s3_imagery_subset_path"] = s3_imagery_subset_path
 
     return config
@@ -395,7 +397,7 @@ def main():
 
         # Generate S3 download paths, in the folder that each mission's metadata came from
         s3_download_paths = [
-            f"{S3_DRONE_PATH}/{source_mission_sets[mission_id]}/{mission_id}/images/{mission_id}_images.zip"
+            f"{S3_DRONE_PATH}/{source_mission_sets[mission_id]}/{mission_id}"
             for mission_id in [mission_id_lo, mission_id_hn]
         ]
 

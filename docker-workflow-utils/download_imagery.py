@@ -2,20 +2,20 @@
 """
 Download imagery from S3 for photogrammetry workflow.
 
-The imagery to download is specified as S3 paths to zip files, named
-{mission_id}/images/{mission_id}_images.zip. If the same images are also on S3 as individual files,
-in {mission_id}/images/full/, those are downloaded instead, which avoids storing and extracting the
-zip file. Otherwise, the zip file is downloaded, extracted, and deleted to save space. Both ways
-produce the same folder of images: {DOWNLOAD_DIR}/{mission_id}_images/.
+The imagery to download is specified as S3 paths to mission folders (e.g.
+ofo-public/drone/missions_03/000001). The images in {mission folder}/images/full/ are downloaded to
+{DOWNLOAD_DIR}/{mission_id}_images/, where the mission ID is the name of the mission folder.
+
+For backward compatibility, paths to zip files of images are also accepted. See download_zip().
 
 Usage:
     python download_imagery.py
 
 Environment Variables:
-    IMAGERY_ZIP_URLS: JSON array of S3 paths to download (e.g., '["bucket/path/file.zip"]')
-                      The unzipped images are used instead where available (see above).
-                      Paths should be in format 'bucket/path/to/file.zip' without remote prefix.
-                      The S3 connection is configured via the credentials below.
+    IMAGERY_PATHS: JSON array of S3 paths of mission folders to download the images of (e.g.,
+                   '["ofo-public/drone/missions_03/000001"]'), without a remote prefix. The S3
+                   connection is configured via the credentials below.
+    IMAGERY_ZIP_URLS: Previous name of IMAGERY_PATHS, only used if IMAGERY_PATHS is not set
     DOWNLOAD_DIR: Directory for downloads (e.g., '{TEMP_WORKING_DIR}/{workflow_name}/{iteration_id}/photogrammetry/downloaded-raw-imagery')
     S3_PROVIDER: S3 provider for rclone (e.g., 'Ceph', 'AWS')
     S3_ENDPOINT: S3 endpoint URL
@@ -46,8 +46,12 @@ from rclone_utils import (
     unzip_and_delete,
 )
 
-# Folder of unzipped images, alongside the zip file
-UNZIPPED_FOLDER = "full"
+# Folder within each mission folder on S3 that contains the images
+IMAGES_SUBFOLDER = "images/full"
+
+# Suffix added to the mission ID to name the local folder of images. Photogrammetry configs and
+# camera labels refer to this name, so it must not change.
+LOCAL_FOLDER_SUFFIX = "_images"
 
 # Number of images to download at once
 IMAGE_TRANSFERS = 16
@@ -105,20 +109,6 @@ def download_s3(s3_path: str, download_dir: str) -> str:
     return local_path
 
 
-def get_unzipped_path(zip_s3_path: str) -> str:
-    """
-    Get the S3 path where the unzipped contents of an imagery zip file would be, if they exist.
-
-    Args:
-        zip_s3_path: S3 path of the zip file (e.g., 'bucket/missions_03/000001/images/000001_images.zip')
-
-    Returns:
-        S3 path of the folder (e.g., 'bucket/missions_03/000001/images/full')
-    """
-    parent = zip_s3_path.rstrip("/").rpartition("/")[0]
-    return f"{parent}/{UNZIPPED_FOLDER}"
-
-
 def download_images(
     s3_folder: str, local_dir: str, image_ids: Optional[Set[str]] = None
 ) -> None:
@@ -154,6 +144,70 @@ def download_images(
     print(f"  Downloaded: {n_files} files")
 
 
+def download_mission(
+    mission_path: str, download_dir: str, image_ids: Optional[Set[str]] = None
+) -> None:
+    """
+    Download the images of a mission from S3.
+
+    Args:
+        mission_path: S3 path of the mission folder (e.g., 'ofo-public/drone/missions_03/000001')
+        download_dir: Local directory in which to create the mission's folder of images
+        image_ids: If given, only download the images with these IDs
+
+    Raises:
+        FileNotFoundError: If the mission has no folder of images
+        subprocess.CalledProcessError: If any image fails to download
+    """
+    images_path = f"{mission_path}/{IMAGES_SUBFOLDER}"
+    if not s3_folder_exists(images_path):
+        raise FileNotFoundError(f"No images found in {images_path}")
+
+    mission_id = extract_filename_from_url(mission_path)
+    local_dir = os.path.join(download_dir, f"{mission_id}{LOCAL_FOLDER_SUFFIX}")
+    download_images(images_path, local_dir, image_ids)
+
+
+def download_zip(
+    zip_path: str, download_dir: str, image_ids: Optional[Set[str]] = None
+) -> None:
+    """
+    Download the images of a mission from S3, given the path of a zip file of them.
+
+    BACKWARD COMPATIBILITY ONLY: this is for configs created when the imagery location was specified
+    as a zip file, and for imagery that is only on S3 as a zip file. New configs should specify the
+    mission folder instead. Once all imagery is unzipped on S3 and no configs refer to zip files,
+    this function can be removed.
+
+    If the images are also available unzipped, in a folder alongside the zip file, those are
+    downloaded instead. Both ways produce the same local folder of images as download_mission().
+
+    Args:
+        zip_path: S3 path of the zip file (e.g.,
+            'ofo-public/drone/missions_03/000001/images/000001_images.zip')
+        download_dir: Local directory in which to create the mission's folder of images
+        image_ids: If given, only download the images with these IDs, if they are available
+            unzipped. A zip file can only be downloaded whole.
+
+    Raises:
+        subprocess.CalledProcessError: If the download or extraction fails
+    """
+    # The name of the zip file, without its extension, is already {mission_id}_images
+    folder_name = extract_filename_from_url(zip_path)[: -len(".zip")]
+    local_dir = os.path.join(download_dir, folder_name)
+
+    unzipped_path = f"{os.path.dirname(zip_path)}/{os.path.basename(IMAGES_SUBFOLDER)}"
+    if s3_folder_exists(unzipped_path):
+        print(f"Using unzipped images in {unzipped_path}")
+        download_images(unzipped_path, local_dir, image_ids)
+    else:
+        print(f"No unzipped images in {unzipped_path}. Using zip file.")
+        local_zip_path = download_s3(zip_path, download_dir)
+
+        # Extract the zip file, then delete it to save space
+        unzip_and_delete(local_zip_path, local_dir)
+
+
 def read_image_ids(path: str) -> set[str]:
     """
     Read the IDs of the images to retain.
@@ -182,7 +236,10 @@ def main() -> None:
     print("=" * 60)
 
     # Get environment variables
-    imagery_urls_json = os.environ.get("IMAGERY_ZIP_URLS", "[]")
+    # IMAGERY_ZIP_URLS is for backward compatibility with older versions of the workflows
+    imagery_paths_json = os.environ.get(
+        "IMAGERY_PATHS", os.environ.get("IMAGERY_ZIP_URLS", "[]")
+    )
     download_dir = os.environ.get("DOWNLOAD_DIR", "")
 
     # Validate required environment variables
@@ -190,21 +247,21 @@ def main() -> None:
         print("ERROR: DOWNLOAD_DIR environment variable is required")
         sys.exit(1)
 
-    # Parse URLs
+    # Parse paths
     try:
-        imagery_urls = json.loads(imagery_urls_json)
+        imagery_paths = json.loads(imagery_paths_json)
     except json.JSONDecodeError as e:
-        print(f"ERROR: Failed to parse IMAGERY_ZIP_URLS as JSON: {e}")
-        print(f"  Value: {imagery_urls_json}")
+        print(f"ERROR: Failed to parse IMAGERY_PATHS as JSON: {e}")
+        print(f"  Value: {imagery_paths_json}")
         sys.exit(1)
 
-    if not isinstance(imagery_urls, list):
+    if not isinstance(imagery_paths, list):
         print(
-            f"ERROR: IMAGERY_ZIP_URLS must be a JSON array, got: {type(imagery_urls).__name__}"
+            f"ERROR: IMAGERY_PATHS must be a JSON array, got: {type(imagery_paths).__name__}"
         )
         sys.exit(1)
 
-    if not imagery_urls:
+    if not imagery_paths:
         print("WARNING: No imagery paths provided, nothing to download")
         # Still create the directory and output the path for consistency
         os.makedirs(download_dir, exist_ok=True)
@@ -214,7 +271,7 @@ def main() -> None:
     # Create download directory
     os.makedirs(download_dir, exist_ok=True)
     print(f"Download directory: {download_dir}")
-    print(f"Paths to download: {len(imagery_urls)}")
+    print(f"Paths to download: {len(imagery_paths)}")
 
     # If a path to a subset file on S3 is provided, read which images to retain. This file is an
     # image metadata GeoPackage, or a text file, listing the image IDs, which are the filename, minus
@@ -229,28 +286,16 @@ def main() -> None:
 
     # Process each S3 path
     failed_paths = []
-    for i, s3_path in enumerate(imagery_urls, 1):
-        print(f"\n[{i}/{len(imagery_urls)}] Processing: {s3_path}")
+    for i, s3_path in enumerate(imagery_paths, 1):
+        print(f"\n[{i}/{len(imagery_paths)}] Processing: {s3_path}")
 
         try:
-            # Determine extraction folder name (filename without .zip extension)
-            filename = extract_filename_from_url(s3_path)
-            if filename.lower().endswith(".zip"):
-                folder_name = filename[:-4]
+            path = s3_path.rstrip("/")
+            if path.lower().endswith(".zip"):
+                # For backward compatibility only. New configs should specify mission folders.
+                download_zip(path, download_dir, images_subset)
             else:
-                folder_name = filename
-            extract_dir = os.path.join(download_dir, folder_name)
-
-            unzipped_path = get_unzipped_path(s3_path)
-            if s3_folder_exists(unzipped_path):
-                print(f"Using unzipped images in {unzipped_path}")
-                download_images(unzipped_path, extract_dir, images_subset)
-            else:
-                print(f"No unzipped images in {unzipped_path}. Using zip file.")
-                zip_path = download_s3(s3_path, download_dir)
-
-                # Extract the zip file, then delete it to save space
-                unzip_and_delete(zip_path, extract_dir)
+                download_mission(path, download_dir, images_subset)
 
             print(f"  Successfully processed: {s3_path}")
 
@@ -284,12 +329,12 @@ def main() -> None:
     # Report results
     print("\n" + "=" * 60)
     if failed_paths:
-        print(f"FAILED: {len(failed_paths)} of {len(imagery_urls)} downloads failed:")
+        print(f"FAILED: {len(failed_paths)} of {len(imagery_paths)} downloads failed:")
         for s3_path in failed_paths:
             print(f"  - {s3_path}")
         sys.exit(1)
     else:
-        print(f"SUCCESS: All {len(imagery_urls)} downloads completed")
+        print(f"SUCCESS: All {len(imagery_paths)} downloads completed")
         print(f"DOWNLOAD_PATH={download_dir}")
         sys.exit(0)
 

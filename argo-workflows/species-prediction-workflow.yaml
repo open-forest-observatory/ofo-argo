@@ -101,8 +101,8 @@ spec:
               parameters:
                 - name: dataset-name
                   value: "{{item.dataset-name}}"
-                - name: imagery-zip-urls
-                  value: "{{item.imagery-zip-urls}}"
+                - name: imagery-paths
+                  value: "{{item.imagery-paths}}"
             # Continue processing remaining datasets even if one fails
             withParam: "{{steps.determine-datasets.outputs.result}}"
 
@@ -112,9 +112,9 @@ spec:
           # The dataset name is either a single mission ID (e.g. 000001) or the composite of two
           # mission IDs separated by an underscore (e.g. 000001_000002), as it appears on S3.
           - name: dataset-name
-          # JSON list of the S3 paths of the zipped imagery of each constituent mission, built in
+          # JSON list of the S3 paths of the raw image folders of each constituent mission, built in
           # determine-datasets.
-          - name: imagery-zip-urls
+          - name: imagery-paths
       dag:
         # failFast=false ensures other datasets continue if this one fails
         failFast: false
@@ -135,8 +135,8 @@ spec:
             template: download-imagery
             arguments:
               parameters:
-                - name: imagery-zip-downloads
-                  value: "{{inputs.parameters.imagery-zip-urls}}"
+                - name: imagery-paths
+                  value: "{{inputs.parameters.imagery-paths}}"
                 - name: project-name
                   value: "{{inputs.parameters.dataset-name}}"
           - name: detect-trees
@@ -390,7 +390,7 @@ spec:
     - name: download-imagery
       inputs:
         parameters:
-          - name: imagery-zip-downloads
+          - name: imagery-paths
           - name: project-name
       # Ensure CPU pods only schedule on CPU nodes (labeled by NFD based on nodegroup name)
       nodeSelector:
@@ -402,8 +402,8 @@ spec:
             mountPath: /data
         command: ["python3", "/app/download_imagery.py"]
         env:
-          - name: IMAGERY_ZIP_URLS
-            value: "{{inputs.parameters.imagery-zip-downloads}}"
+          - name: IMAGERY_PATHS
+            value: "{{inputs.parameters.imagery-paths}}"
           - name: DOWNLOAD_DIR
             value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.project-name}}/imagery-downloads"
           - name: S3_IMAGERY_SUBSET_PATH
@@ -434,10 +434,10 @@ spec:
             memory: "2Gi"
 
     # Parse the newline-separated datasets file into a JSON array of
-    # {dataset-name, imagery-zip-urls} objects. The dataset name is split on "_" into its
+    # {dataset-name, imagery-paths} objects. The dataset name is split on "_" into its
     # constituent mission IDs (one for a single mission, two for a composite), and the imagery of
     # each is expected at
-    # {S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{mission_ID}/images/{mission_ID}_images.zip
+    # {S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{mission_ID}/images/full/
     - name: determine-datasets
       script:
         image: python:3.9
@@ -457,8 +457,8 @@ spec:
                   mission_ids = dataset_name.split("_")
                   datasets.append({
                       "dataset-name": dataset_name,
-                      "imagery-zip-urls": [
-                          f"{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_IMAGERY_FOLDER}}/{mission_id}/images/{mission_id}_images.zip"
+                      "imagery-paths": [
+                          f"{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_IMAGERY_FOLDER}}/{mission_id}"
                           for mission_id in mission_ids
                       ],
                   })
