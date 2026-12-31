@@ -123,7 +123,8 @@ def add_column(path, value):
         columns = [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]
         if COLUMN in columns:
             existing = {
-                row[0] for row in con.execute(f'SELECT DISTINCT {COLUMN} FROM "{table}"')
+                row[0]
+                for row in con.execute(f'SELECT DISTINCT {COLUMN} FROM "{table}"')
             }
             if existing <= {value}:
                 return False
