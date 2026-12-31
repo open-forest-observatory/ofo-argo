@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
 One-off: add a source_mission_set column (e.g. "missions_03") to image metadata files that
-were created before compile_metadata.py started adding it.
+were created before it was added during ingestion. compile_metadata.py requires it.
 
 Updates these files on S3, overwriting them:
   - individual: {prefix}/{id}/metadata-images/{id}_image-metadata.gpkg
-  - compiled:   {prefix}/metadata-images-compiled.gpkg
+  - compiled:   {prefix}/metadata-images-compiled.gpkg (missions) or
+                {prefix}/selected-composites-images.gpkg (composites)
 
 With "--kinds images missions", also updates the equivalent mission metadata files:
   - individual: {prefix}/{id}/metadata-mission/{id}_mission-metadata.gpkg
-  - compiled:   {prefix}/metadata-missions-compiled.gpkg
+  - compiled:   {prefix}/metadata-missions-compiled.gpkg (missions) or
+                {prefix}/selected-composites-polygons.gpkg (composites)
 
 The column is added to the existing GeoPackages in place, so everything else in them is
 unchanged. The original of each file is saved to --backup-dir before it is overwritten.
@@ -34,10 +36,14 @@ Usage:
         --kinds images missions \
         --backup-dir /path/to/backup
 
+For composites, use --prefix drone/mission-composites_01, but keep --source-mission-set as the
+folder that the images came from (e.g. missions_03).
+
 Options: --targets individual (or compiled) limits which files are updated, and --ids limits
 the individual files to specific missions.
 
-Requirements: boto3
+Requirements: boto3, and enough space in the temporary folder for about twice the size of the
+compiled files (over 1 GB). If /tmp is too full, set TMPDIR to a folder with more space.
 
 Environment variables:
     S3_ENDPOINT: S3 endpoint URL (for non-AWS S3)
@@ -57,21 +63,23 @@ from contextlib import closing
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 COLUMN = "source_mission_set"
 
-# For each kind of metadata: the subfolder and suffix of individual files, and the compiled file
+# For each kind of metadata: the subfolder and suffix of individual files, and the possible names of
+# the compiled file (for individual missions and for composites)
 KINDS = {
     "images": (
         "metadata-images",
         "image-metadata.gpkg",
-        "metadata-images-compiled.gpkg",
+        ("metadata-images-compiled.gpkg", "selected-composites-images.gpkg"),
     ),
     "missions": (
         "metadata-mission",
         "mission-metadata.gpkg",
-        "metadata-missions-compiled.gpkg",
+        ("metadata-missions-compiled.gpkg", "selected-composites-polygons.gpkg"),
     ),
 }
 
@@ -85,24 +93,31 @@ def get_s3_client():
         or os.environ.get("S3_ACCESS_KEY"),
         aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY")
         or os.environ.get("S3_SECRET_KEY"),
+        # Slow down and retry if the server limits the rate of requests
+        config=Config(retries={"mode": "adaptive", "max_attempts": 10}),
     )
 
 
-def list_ids(client, bucket, prefix):
-    """List the IDs (subfolder names) under a prefix."""
+def list_prefix(client, bucket, prefix):
+    """List the names of the subfolders (IDs) and files directly under a prefix."""
     pages = client.get_paginator("list_objects_v2").paginate(
         Bucket=bucket, Prefix=f"{prefix}/", Delimiter="/"
     )
-    return sorted(
-        folder["Prefix"].rstrip("/").split("/")[-1]
-        for page in pages
-        for folder in page.get("CommonPrefixes", [])
+    folders, files = [], []
+    for page in pages:
+        folders += [f["Prefix"] for f in page.get("CommonPrefixes", [])]
+        files += [f["Key"] for f in page.get("Contents", [])]
+    return (
+        sorted(folder.rstrip("/").split("/")[-1] for folder in folders),
+        {file.split("/")[-1] for file in files},
     )
 
 
-def add_column(path, value):
+def add_column(path, value, backup_path=None):
     """
     Add the column to a GeoPackage in place, with the same value in every row.
+
+    If backup_path is given, the original is copied there before it is changed.
 
     Returns True if the file was changed, or False if it already had the column with this value.
 
@@ -130,6 +145,10 @@ def add_column(path, value):
                 return False
             raise ValueError(f"{COLUMN} already has other values: {existing}")
 
+        if backup_path:
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, backup_path)
+
         with con:
             con.execute(f'ALTER TABLE "{table}" ADD COLUMN {COLUMN} TEXT')
             con.execute(f'UPDATE "{table}" SET {COLUMN} = ?', (value,))
@@ -147,17 +166,13 @@ def process_file(client, bucket, key, value, backup_dir, dry_run):
         with tempfile.TemporaryDirectory() as tmpdir:
             local_path = os.path.join(tmpdir, os.path.basename(key))
             client.download_file(bucket, key, local_path)
-            original_path = f"{local_path}.original"
-            shutil.copyfile(local_path, original_path)
 
-            if not add_column(local_path, value):
+            backup_path = None if dry_run else Path(backup_dir, bucket, key)
+            if not add_column(local_path, value, backup_path):
                 return "already done", key, ""
             if dry_run:
                 return "would update", key, ""
 
-            backup_path = Path(backup_dir, bucket, key)
-            backup_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(original_path, backup_path)
             client.upload_file(local_path, bucket, key)
             return "updated", key, ""
     except ClientError as e:
@@ -214,14 +229,19 @@ def main():
     client = get_s3_client()
     prefix = args.prefix.strip("/")
 
+    all_ids, files = list_prefix(client, args.bucket, prefix)
     keys = []
     if "individual" in args.targets:
-        ids = args.ids or list_ids(client, args.bucket, prefix)
+        ids = args.ids or all_ids
         for kind in args.kinds:
             folder, suffix, _ = KINDS[kind]
             keys += [f"{prefix}/{i}/{folder}/{i}_{suffix}" for i in ids]
     if "compiled" in args.targets:
-        keys += [f"{prefix}/{KINDS[kind][2]}" for kind in args.kinds]
+        for kind in args.kinds:
+            names = [name for name in KINDS[kind][2] if name in files]
+            if not names:
+                parser.error(f"No compiled {kind} file in {prefix}: {KINDS[kind][2]}")
+            keys += [f"{prefix}/{name}" for name in names]
     print(f"Files to check: {len(keys)}")
 
     counts = Counter()
