@@ -220,13 +220,8 @@ def classify_mission(row):
     """Return 'hn', 'lo', or None based on configurable thresholds."""
     alt = row.get("agl_mean")
     pitch = row.get("camera_pitch_derived")
-    fidelity = row.get("agl_fidelity")
 
     if pd.isna(alt) or pd.isna(pitch):
-        return None
-
-    # Fidelity check (allow NaN fidelity to pass if we don't have it)
-    if pd.notna(fidelity) and fidelity < MIN_FIDELITY:
         return None
 
     pitch = abs(float(pitch))
