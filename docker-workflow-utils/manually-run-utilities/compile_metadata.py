@@ -6,10 +6,9 @@ Iterates over missions in S3, downloads each mission's metadata files using
 rclone, concatenates them (adding a mission_id column), and uploads the
 compiled files back to S3.
 
-Also adds a source_mission_set column with the name of the folder that the missions
-are in (e.g. missions_03), so that data derived from the compiled files can be traced
-back to the right images. Files that already have this column (e.g. subsets of
-missions from another folder) keep their values.
+Every metadata file must have a source_mission_set column, naming the folder that its
+images come from (e.g. missions_03). It is written when missions are ingested. If any
+files lack it, this script lists them and stops without uploading anything.
 
 Usage:
     python compile_metadata.py \
@@ -95,6 +94,13 @@ def discover_missions(bucket, missions_prefix):
     return sorted(rclone_lsf(remote_path, dirs_only=True))
 
 
+def has_source_mission_set(gdf):
+    """Return whether every row records which folder its images come from."""
+    return (
+        "source_mission_set" in gdf.columns and gdf["source_mission_set"].notna().all()
+    )
+
+
 def collect_metadata(bucket, missions_prefix, mission_ids, tmpdir):
     """
     Download and concatenate metadata files across all missions.
@@ -123,11 +129,10 @@ def collect_metadata(bucket, missions_prefix, mission_ids, tmpdir):
     print(f"\nDownloading metadata files...", file=sys.stderr)
     rclone_copy(remote_path, tmpdir, includes=includes)
 
-    source_mission_set = os.path.basename(missions_prefix.rstrip("/"))
-
     # Read downloaded files
     mission_gdfs = []
     image_gdfs = []
+    missing_source = []
 
     mission_files = sorted(
         glob.glob(os.path.join(tmpdir, "*/metadata-mission/*_mission-metadata.gpkg"))
@@ -141,8 +146,8 @@ def collect_metadata(bucket, missions_prefix, mission_ids, tmpdir):
         gdf = gpd.read_file(f)
         if "mission_id" not in gdf.columns:
             gdf.insert(0, "mission_id", mission_id)
-        if "source_mission_set" not in gdf.columns:
-            gdf["source_mission_set"] = source_mission_set
+        if not has_source_mission_set(gdf):
+            missing_source.append(os.path.basename(f))
         mission_gdfs.append(gdf)
         print(f"  {mission_id} mission-metadata: {len(gdf)} rows", file=sys.stderr)
 
@@ -151,10 +156,17 @@ def collect_metadata(bucket, missions_prefix, mission_ids, tmpdir):
         gdf = gpd.read_file(f)
         if "mission_id" not in gdf.columns:
             gdf.insert(0, "mission_id", mission_id)
-        if "source_mission_set" not in gdf.columns:
-            gdf["source_mission_set"] = source_mission_set
+        if not has_source_mission_set(gdf):
+            missing_source.append(os.path.basename(f))
         image_gdfs.append(gdf)
         print(f"  {mission_id} image-metadata: {len(gdf)} rows", file=sys.stderr)
+
+    if missing_source:
+        sys.exit(
+            "ERROR: missing or incomplete source_mission_set column in "
+            f"{len(missing_source)} files:\n  " + "\n  ".join(missing_source) + "\n"
+            "Add it with one-offs/add_source_mission_set_to_metadata.py."
+        )
 
     missions_compiled = (
         gpd.GeoDataFrame(pd.concat(mission_gdfs, ignore_index=True))

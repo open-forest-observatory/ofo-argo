@@ -21,6 +21,13 @@ that file instead. This means that:
 * --skip-existing now looks for photogrammetry outputs, not the text file.
 Text files from before this change are still on S3, because older configs refer to them.
 
+Inputs, read from S3 unless local files are given:
+* selected-composites-images.gpkg: the images in each composite, from S3_COMPOSITE_MISSIONS_PATH. This
+  is an output of pair_missions.py, which only saves it to S3 if run with --s3-upload-composites-folder.
+* metadata-missions-compiled.gpkg: metadata for the individual missions, from the folder(s) that the
+  images came from (the source_mission_set column of the images file, e.g. missions_03).
+The date that each S3 file was last modified is printed, to help notice if it is out of date.
+
 Usage:
     # Edit the path constants below, then create configs for all composites:
     python create-derived-configs-paired-mission.py
@@ -29,9 +36,14 @@ Usage:
     # Set OUTPUT_DIR_CONFIGS to a new folder first:
     python create-derived-configs-paired-mission.py --skip-existing
 
+    # Use local files instead of S3 (either or both):
+    python create-derived-configs-paired-mission.py \
+        --local-images selected-composites-images.gpkg \
+        --local-missions metadata-missions-compiled.gpkg
+
 Dependencies: geopandas, pyyaml
 
---skip-existing uses the js2s3 rclone remote, configured via environment variables (no config file needed):
+Reading from S3 uses the js2s3 rclone remote, configured via environment variables (no config file needed):
 * RCLONE_CONFIG_JS2S3_TYPE: Set to "s3"
 * RCLONE_CONFIG_JS2S3_PROVIDER: S3 provider (e.g., "Other")
 * RCLONE_CONFIG_JS2S3_ENDPOINT: S3 endpoint URL
@@ -44,22 +56,16 @@ import argparse
 import copy
 import math
 import subprocess
+import tempfile
 from pathlib import Path
 
 import geopandas as gpd
+import pandas as pd
 import yaml
 
 # =============================================================================
 # Configuration Constants
 # =============================================================================
-
-# Path to the GeoPackage containing which images were selected
-COMPOSITE_IMAGES_GPKG_PATH = Path(
-    "/ofo-share/scratch/derek/tmp_pairing/selected-composites-images.gpkg"
-)
-MISSION_METADATA_GPKG_PATH = Path(
-    "/ofo-share/scratch/derek/tmp_pairing/metadata-missions-compiled.gpkg"
-)
 
 # Path to the base automate-metashape configuration YAML
 BASE_CONFIG_PATH = Path(
@@ -74,10 +80,16 @@ OUTPUT_DIR_CONFIGS = Path(
 # outputs. The configs refer to the image metadata here to define which images to use.
 S3_COMPOSITE_MISSIONS_PATH = "ofo-public/drone/mission-composites_01"
 
+# File in S3_COMPOSITE_MISSIONS_PATH listing the images selected for every composite
+COMPOSITE_IMAGES_FILENAME = "selected-composites-images.gpkg"
+
+# File in each source mission folder with the metadata of all of its missions
+MISSION_METADATA_FILENAME = "metadata-missions-compiled.gpkg"
+
 # Subfolder of each composite's folder that --skip-existing checks for photogrammetry outputs
 PHOTOGRAMMETRY_SUBFOLDER = "photogrammetry_01"
 
-# S3 path prefix for drone mission imagery downloads. The full path will be:
+# S3 path prefix for the individual drone missions. The full path for imagery downloads will be:
 # {S3_DRONE_PATH}/{source_mission_set}/{mission_id}/images/{mission_id}_images.zip
 # The source_mission_set (e.g. missions_03) is a column of the composite images GeoPackage, so that
 # the images always come from the same folder that was used to pair the missions.
@@ -87,13 +99,51 @@ PHOTOGRAMMETRY_SUBFOLDER = "photogrammetry_01"
 # cluster's s3-credentials Kubernetes secret.
 S3_DRONE_PATH = "ofo-public/drone"
 
-# rclone remote used to list existing photogrammetry outputs
+# rclone remote used to read metadata and list existing photogrammetry outputs
 RCLONE_REMOTE = "js2s3"
 
 
 # =============================================================================
 # Helper Functions
 # =============================================================================
+def read_gpkg_from_s3(s3_path: str) -> gpd.GeoDataFrame:
+    """
+    Read a GeoPackage from S3, printing when it was last modified.
+
+    Args:
+        s3_path: S3 path (format: 'bucket/path/to/file.gpkg')
+
+    Raises:
+        subprocess.CalledProcessError: If the file doesn't exist or can't be downloaded
+    """
+    remote = f"{RCLONE_REMOTE}:{s3_path}"
+    cmd = ["rclone", "lsf", "--format", "t", remote]
+    result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True)
+    print(f"Reading {remote} (last modified {result.stdout.strip()})")
+
+    # The download is deleted once it has been read
+    with tempfile.TemporaryDirectory() as tmpdir:
+        local_path = Path(tmpdir, Path(s3_path).name)
+        subprocess.run(["rclone", "copyto", remote, str(local_path)], check=True)
+        return gpd.read_file(local_path)
+
+
+def read_mission_metadata(source_mission_sets: list[str]) -> gpd.GeoDataFrame:
+    """
+    Read the metadata of the individual missions in one or more source folders on S3.
+
+    Args:
+        source_mission_sets: Names of folders in S3_DRONE_PATH (e.g. ["missions_03"])
+    """
+    return pd.concat(
+        [
+            read_gpkg_from_s3(f"{S3_DRONE_PATH}/{name}/{MISSION_METADATA_FILENAME}")
+            for name in source_mission_sets
+        ],
+        ignore_index=True,
+    )
+
+
 def list_processed_composites() -> set[str]:
     """
     List the composites that already have photogrammetry outputs on S3.
@@ -218,6 +268,16 @@ def main():
         action="store_true",
         help="Skip composites that already have photogrammetry outputs on S3.",
     )
+    parser.add_argument(
+        "--local-images",
+        type=Path,
+        help=f"Local {COMPOSITE_IMAGES_FILENAME} to use instead of the one on S3",
+    )
+    parser.add_argument(
+        "--local-missions",
+        type=Path,
+        help=f"Local {MISSION_METADATA_FILENAME} to use instead of the one(s) on S3",
+    )
     args = parser.parse_args()
 
     config_list_path = OUTPUT_DIR_CONFIGS / "config-list.txt"
@@ -231,14 +291,39 @@ def main():
 
     processed_composites = list_processed_composites() if args.skip_existing else set()
 
-    images_metadata_gdf = gpd.read_file(COMPOSITE_IMAGES_GPKG_PATH)
-    mission_metadata_gdf = gpd.read_file(MISSION_METADATA_GPKG_PATH)
-
-    if "source_mission_set" not in images_metadata_gdf.columns:
-        parser.error(
-            f"{COMPOSITE_IMAGES_GPKG_PATH} has no source_mission_set column. Recreate it by running "
-            "compile_metadata.py and then pair_missions.py."
+    if args.local_images:
+        print(f"Reading local file {args.local_images}")
+        images_metadata_gdf = gpd.read_file(args.local_images)
+    else:
+        images_metadata_gdf = read_gpkg_from_s3(
+            f"{S3_COMPOSITE_MISSIONS_PATH}/{COMPOSITE_IMAGES_FILENAME}"
         )
+    if (
+        "source_mission_set" not in images_metadata_gdf.columns
+        or images_metadata_gdf["source_mission_set"].isna().any()
+    ):
+        parser.error(
+            "The composite images have a missing or incomplete source_mission_set column. Recreate "
+            "them with pair_missions.py."
+        )
+
+    if args.local_missions:
+        print(f"Reading local file {args.local_missions}")
+        mission_metadata_gdf = gpd.read_file(args.local_missions)
+        if "source_mission_set" not in mission_metadata_gdf.columns:
+            parser.error(
+                f"{args.local_missions} has no source_mission_set column. Recreate it with "
+                "compile_metadata.py."
+            )
+    else:
+        mission_metadata_gdf = read_mission_metadata(
+            sorted(images_metadata_gdf["source_mission_set"].unique())
+        )
+
+    # Mission IDs can be repeated across source folders, so look missions up by both
+    sub_mission_ids = mission_metadata_gdf.set_index(
+        ["source_mission_set", "mission_id"]
+    )["sub_mission_ids"]
 
     images_by_pair = images_metadata_gdf.groupby("composite_id")
 
@@ -282,13 +367,16 @@ def main():
         # The paired_mission_id is just the two mission IDs concatenated
         mission_id_hn, mission_id_lo = paired_missions_id.split("_")
 
-        # Determine the sub-mission IDs
-        sub_mission_ids_lo = mission_metadata_gdf.query("mission_id == @mission_id_lo")[
-            "sub_mission_ids"
-        ].values[0]
-        sub_mission_ids_hn = mission_metadata_gdf.query("mission_id == @mission_id_hn")[
-            "sub_mission_ids"
-        ].values[0]
+        # Determine the folder that each mission came from, and its sub-mission IDs
+        source_mission_sets = included_images.groupby("mission_id")[
+            "source_mission_set"
+        ].first()
+        sub_mission_ids_lo = sub_mission_ids.loc[
+            (source_mission_sets[mission_id_lo], mission_id_lo)
+        ]
+        sub_mission_ids_hn = sub_mission_ids.loc[
+            (source_mission_sets[mission_id_hn], mission_id_hn)
+        ]
 
         # Compute centroid for UTM zone calculation
         centroid = included_images.dissolve().centroid
@@ -306,9 +394,6 @@ def main():
         photo_paths = photo_paths_lo + photo_paths_hn
 
         # Generate S3 download paths, in the folder that each mission's metadata came from
-        source_mission_sets = included_images.groupby("mission_id")[
-            "source_mission_set"
-        ].first()
         s3_download_paths = [
             f"{S3_DRONE_PATH}/{source_mission_sets[mission_id]}/{mission_id}/images/{mission_id}_images.zip"
             for mission_id in [mission_id_lo, mission_id_hn]

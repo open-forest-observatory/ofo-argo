@@ -697,27 +697,28 @@ def main():
         )
 
     # ---- Load data --------------------------------------------------------
-    if using_s3:
-        client = get_s3_client()
-        tmpdir = tempfile.mkdtemp()
-        missions_path = os.path.join(tmpdir, "missions.gpkg")
-        images_path = os.path.join(tmpdir, "images.gpkg")
+    # Downloads are deleted once they are read, or if there is an error
+    with tempfile.TemporaryDirectory() as tmpdir:
+        if using_s3:
+            client = get_s3_client()
+            missions_path = os.path.join(tmpdir, "missions.gpkg")
+            images_path = os.path.join(tmpdir, "images.gpkg")
 
-        missions_key = f"{missions_prefix}/metadata-missions-compiled.gpkg"
-        images_key = f"{missions_prefix}/metadata-images-compiled.gpkg"
+            missions_key = f"{missions_prefix}/metadata-missions-compiled.gpkg"
+            images_key = f"{missions_prefix}/metadata-images-compiled.gpkg"
 
-        print(f"Downloading s3://{bucket}/{missions_key}", file=sys.stderr)
-        download_s3_file(client, bucket, missions_key, missions_path)
-        print(f"Downloading s3://{bucket}/{images_key}", file=sys.stderr)
-        download_s3_file(client, bucket, images_key, images_path)
-    else:
-        missions_path = local_missions
-        images_path = local_images
+            print(f"Downloading s3://{bucket}/{missions_key}", file=sys.stderr)
+            download_s3_file(client, bucket, missions_key, missions_path)
+            print(f"Downloading s3://{bucket}/{images_key}", file=sys.stderr)
+            download_s3_file(client, bucket, images_key, images_path)
+        else:
+            missions_path = local_missions
+            images_path = local_images
 
-    missions_gdf = gpd.read_file(missions_path)
-    check_source_mission_set(missions_gdf, missions_path)
-    images_gdf = gpd.read_file(images_path)
-    check_source_mission_set(images_gdf, images_path)
+        missions_gdf = gpd.read_file(missions_path)
+        check_source_mission_set(missions_gdf, missions_path)
+        images_gdf = gpd.read_file(images_path)
+        check_source_mission_set(images_gdf, images_path)
 
     # The two files are specified separately when local, so make sure they go together
     mission_sets = set(missions_gdf["source_mission_set"])
@@ -813,20 +814,20 @@ def main():
             # Need an S3 client even if input was local
             client = get_s3_client()
 
-        # Write to a temp dir if we haven't saved locally
-        if not local_output_composites_folder:
-            tmpout = tempfile.mkdtemp()
-            pairs_path = os.path.join(tmpout, polygons_filename)
-            images_out_path = os.path.join(tmpout, images_filename)
-            pair_polygons_out.to_file(pairs_path, driver="GPKG")
-            selected_images_out.to_file(images_out_path, driver="GPKG")
+        # Write to a temp dir (deleted after uploading) if we haven't saved locally
+        with tempfile.TemporaryDirectory() as tmpout:
+            if not local_output_composites_folder:
+                pairs_path = os.path.join(tmpout, polygons_filename)
+                images_out_path = os.path.join(tmpout, images_filename)
+                pair_polygons_out.to_file(pairs_path, driver="GPKG")
+                selected_images_out.to_file(images_out_path, driver="GPKG")
 
-        pairs_key = f"{s3_upload_composites_folder}/{polygons_filename}"
-        images_key = f"{s3_upload_composites_folder}/{images_filename}"
-        upload_s3_file(client, bucket, pairs_key, pairs_path)
-        print(f"\nUploaded s3://{bucket}/{pairs_key}", file=sys.stderr)
-        upload_s3_file(client, bucket, images_key, images_out_path)
-        print(f"Uploaded s3://{bucket}/{images_key}", file=sys.stderr)
+            pairs_key = f"{s3_upload_composites_folder}/{polygons_filename}"
+            images_key = f"{s3_upload_composites_folder}/{images_filename}"
+            upload_s3_file(client, bucket, pairs_key, pairs_path)
+            print(f"\nUploaded s3://{bucket}/{pairs_key}", file=sys.stderr)
+            upload_s3_file(client, bucket, images_key, images_out_path)
+            print(f"Uploaded s3://{bucket}/{images_key}", file=sys.stderr)
         wrote_anything = True
 
     if not wrote_anything:

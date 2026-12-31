@@ -34,7 +34,7 @@ pip install boto3 numpy geopandas
 
 ### 2. `compile_metadata.py`
 
-Iterates over all missions in S3, downloads their per-mission metadata GeoPackages, and concatenates them into two monolithic files covering all missions. Adds a `source_mission_set` column with the name of the folder the missions are in (e.g. `missions_03`), unless the files already have one.
+Iterates over all missions in S3, downloads their per-mission metadata GeoPackages, and concatenates them into two monolithic files covering all missions. Every file must have a `source_mission_set` column naming the folder its images come from (e.g. `missions_03`), which is written when missions are ingested. If any files lack it, the script lists them and stops; add it with `one-offs/add_source_mission_set_to_metadata.py`.
 
 - **Input:** Per-mission metadata files on S3 (`{missions_prefix}/{mission_id}/metadata-mission/` and `metadata-images/`)
 - **Output:** `metadata-missions-compiled.gpkg` and `metadata-images-compiled.gpkg` uploaded to `{missions_prefix}/` on S3
@@ -42,7 +42,7 @@ Iterates over all missions in S3, downloads their per-mission metadata GeoPackag
 
 ### 3. `pair_missions.py`
 
-Reads the compiled metadata and identifies valid hn/lo mission pairs based on spatial overlap, date proximity, altitude range, pitch range, and terrain-follow fidelity. Applies filters to prefer within-year pairings and drop redundant subset pairs. For each valid pair, produces cropped footprint polygons and selects the images that fall within them. The compiled metadata must have the `source_mission_set` column, which is carried through to both outputs; if it is missing, rerun step 2.
+Reads the compiled metadata and identifies valid hn/lo mission pairs based on spatial overlap, date proximity, altitude range, pitch range, and terrain-follow fidelity. Applies filters to prefer within-year pairings and drop redundant subset pairs. For each valid pair, produces cropped footprint polygons and selects the images that fall within them. Use `--s3-upload-composites-folder` to save the outputs to S3, because the scripts that follow (step 4, and `photogrammetry-config-prep/create-derived-configs-paired-mission.py`) read them from there by default. The compiled metadata must have the `source_mission_set` column, which is carried through to both outputs; if it is missing, rerun step 2.
 
 - **Input:** `metadata-missions-compiled.gpkg` and `metadata-images-compiled.gpkg` (from S3 or local)
 - **Output:**
@@ -50,11 +50,11 @@ Reads the compiled metadata and identifies valid hn/lo mission pairs based on sp
   - `selected-composites-images.gpkg` — images falling within each pair's footprint
 - **Auth:** boto3 (`S3_ENDPOINT`, `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_KEY`)
 
-### 4. `create_paired_metadata.py`
+### 4. `upload_paired_metadata_by_project.py`
 
 Splits the monolithic composite outputs from `pair_missions.py` into per-composite metadata folders, mirroring the per-mission structure used for single-mission photogrammetry. Each composite's folder is uploaded to S3.
 
-- **Input:** `selected-composites-images.gpkg` and `selected-composites-polygons.gpkg` (local files from step 3)
+- **Input:** `selected-composites-images.gpkg` and `selected-composites-polygons.gpkg` (from `{S3_COMPOSITE_MISSIONS_PATH}/` on S3, or local with `--local-images` and `--local-polygons`)
 - **Output:** Per-composite metadata folders uploaded to `{S3_COMPOSITE_MISSIONS_PATH}/{composite_id}/metadata-images/` and `.../metadata-mission/`
 - **Auth:** rclone `js2s3` remote (`RCLONE_CONFIG_JS2S3_*`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
 
