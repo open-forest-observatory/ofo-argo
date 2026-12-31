@@ -11,6 +11,14 @@ paired_altitude_offset, lower_offset_folders, upper_offset_folders). This script
 listing all the images which should be used for this photogrammetry run, and uploads this file to S3.
 The path of this file is included as the "s3_imagery_subset_path" attribute.
 
+Usage:
+    # Edit the path constants below, then create configs for all composites:
+    python create-derived-configs-paired-mission.py
+
+    # Skip composites whose image subset file already exists on S3 (i.e., those already prepared by
+    # a previous run of this script). Set OUTPUT_DIR_CONFIGS to a new folder first:
+    python create-derived-configs-paired-mission.py --skip-existing
+
 Dependencies: geopandas, pyyaml
 
 Uploads use the js2s3 rclone remote, configured via environment variables (no config file needed):
@@ -22,6 +30,7 @@ Uploads use the js2s3 rclone remote, configured via environment variables (no co
 * AWS_SECRET_ACCESS_KEY: S3 secret key
 """
 
+import argparse
 import copy
 import math
 import subprocess
@@ -50,7 +59,7 @@ BASE_CONFIG_PATH = Path(
 
 # Output directory for derived config files
 OUTPUT_DIR_CONFIGS = Path(
-    "/ofo-share/argo-data/argo-input/derek-paired-20261016/configs"
+    "/ofo-share/argo-data/argo-input/derek-paired-20261230/configs"
 )
 # The path, starting at the bucket, for the subsets file that will be referenced in the config
 S3_COMPOSITE_MISSIONS_PATH = "ofo-public/drone/mission-composites_01"
@@ -110,6 +119,35 @@ def upload_subset_file(image_ids: list[str], s3_path: str) -> None:
             "30s",
         ]
         subprocess.run(cmd, check=True)
+
+
+def list_prepared_composites() -> set[str]:
+    """
+    List the composites that already have an image subset file on S3.
+
+    Returns:
+        Set of composite IDs
+
+    Raises:
+        subprocess.CalledProcessError: If the S3 listing fails
+    """
+    remote = f"{RCLONE_REMOTE}:{S3_COMPOSITE_MISSIONS_PATH}"
+    cmd = [
+        "rclone",
+        "lsf",
+        remote,
+        "--recursive",
+        "--files-only",
+        "--max-depth",
+        "2",
+        "--include",
+        "*/*_images_subset.txt",
+    ]
+    print(f"Listing already-prepared composites in {remote}")
+    result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True)
+
+    # Paths look like {composite_id}/{composite_id}_images_subset.txt
+    return {path.split("/")[0] for path in result.stdout.splitlines()}
 
 
 def compute_utm_epsg(longitude: float, latitude: float) -> str:
@@ -197,6 +235,27 @@ def create_derived_config(
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Create Metashape configs for paired (composite) missions."
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip composites whose image subset file already exists on S3.",
+    )
+    args = parser.parse_args()
+
+    config_list_path = OUTPUT_DIR_CONFIGS / "config-list.txt"
+
+    # A partial run would replace an earlier run's config list with only the new composites
+    if args.skip_existing and config_list_path.exists():
+        parser.error(
+            f"{config_list_path} already exists and would be overwritten. "
+            "Set OUTPUT_DIR_CONFIGS to a new folder when using --skip-existing."
+        )
+
+    prepared_composites = list_prepared_composites() if args.skip_existing else set()
+
     images_metadata_gdf = gpd.read_file(COMPOSITE_IMAGES_GPKG_PATH)
     mission_metadata_gdf = gpd.read_file(MISSION_METADATA_GPKG_PATH)
 
@@ -212,9 +271,15 @@ def main():
 
     # Process each mission
     success_count = 0
+    skipped_count = 0
     standard_config_filenames = []
+    subset_uploads = []
 
     for paired_missions_id, included_images in images_by_pair:
+        if paired_missions_id in prepared_composites:
+            skipped_count += 1
+            continue
+
         ## Subset file generation steps
 
         # The path on S3 where the file defining which images to use will be uploaded to
@@ -223,8 +288,9 @@ def main():
         # Get image IDs which are included
         images_subset = included_images["image_id"].tolist()
 
-        # Create the subset file and upload to S3
-        upload_subset_file(images_subset, s3_imagery_subset_path)
+        # Uploaded after all configs are written, because --skip-existing treats the presence of
+        # this file as meaning that the composite's config has been created
+        subset_uploads.append((images_subset, s3_imagery_subset_path))
 
         ## Config file generation steps
 
@@ -299,13 +365,18 @@ def main():
         success_count += 1
 
     # Write config list file with priority and standard sections
-    config_list_path = OUTPUT_DIR_CONFIGS / "config-list.txt"
     with open(config_list_path, "w") as f:
         f.write("# Standard-priority missions\n")
         for filename in standard_config_filenames:
             f.write(f"{filename}\n")
         f.write("\n")
 
+    # Create the subset files and upload to S3
+    for images_subset, s3_imagery_subset_path in subset_uploads:
+        upload_subset_file(images_subset, s3_imagery_subset_path)
+
+    if args.skip_existing:
+        print(f"Skipped {skipped_count} composites already prepared on S3")
     print(
         f"Successfully created {success_count} derived config files in: {OUTPUT_DIR_CONFIGS}"
     )
