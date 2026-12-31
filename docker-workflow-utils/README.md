@@ -97,7 +97,7 @@ Script to download zipped folders of images from S3. The images are then unzippe
 - `S3_ENDPOINT`: S3 endpoint URL
 - `S3_ACCESS_KEY`: S3 access key ID
 - `S3_SECRET_KEY`: S3 secret access key
-- `S3_IMAGERY_SUBSET_PATH`: A path on the same S3 provider to a file listing the images to include, by image ID (the filename without its extension). This can be an image metadata GeoPackage (`.gpkg`) with an `image_id` column, or a text file with one ID per line. If set, any files but these will be removed. If unset, all files will be retained.
+- `S3_IMAGERY_SUBSET_PATH`: A path on the same S3 provider to a text file. This should contain one line per file that is to be included. If set, any files but these will be removed. If unset, all files will be retained.
 
 The rclone transfer and unzip logic is shared with the other download/upload scripts through `rclone_utils.py`.
 
