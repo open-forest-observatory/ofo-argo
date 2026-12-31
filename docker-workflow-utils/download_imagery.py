@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-Download and extract imagery zip files from S3 for photogrammetry workflow.
+Download imagery from S3 for photogrammetry workflow.
 
-This script downloads zip files containing imagery from S3 using rclone,
-extracts them to a project-specific directory, and cleans up the zip files
-to save space.
+The imagery to download is specified as S3 paths to zip files, named
+{mission_id}/images/{mission_id}_images.zip. If the same images are also on S3 as individual files,
+in {mission_id}/images/full/, those are downloaded instead, which avoids storing and extracting the
+zip file. Otherwise, the zip file is downloaded, extracted, and deleted to save space. Both ways
+produce the same folder of images: {DOWNLOAD_DIR}/{mission_id}_images/.
 
 Usage:
     python download_imagery.py
 
 Environment Variables:
     IMAGERY_ZIP_URLS: JSON array of S3 paths to download (e.g., '["bucket/path/file.zip"]')
+                      The unzipped images are used instead where available (see above).
                       Paths should be in format 'bucket/path/to/file.zip' without remote prefix.
                       The S3 connection is configured via the credentials below.
     DOWNLOAD_DIR: Directory for downloads (e.g., '{TEMP_WORKING_DIR}/{workflow_name}/{iteration_id}/photogrammetry/downloaded-raw-imagery')
@@ -33,7 +36,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from rclone_utils import rclone, s3_remote, unzip_and_delete
+from rclone_utils import rclone, s3_folder_exists, s3_remote, unzip_and_delete
+
+# Folder of unzipped images, alongside the zip file
+UNZIPPED_FOLDER = "full"
+
+# Number of images to download at once
+IMAGE_TRANSFERS = 16
 
 
 def extract_filename_from_url(url: str) -> str:
@@ -86,6 +95,46 @@ def download_s3(s3_path: str, download_dir: str) -> str:
     print(f"  Downloaded: {file_size / (1024*1024):.1f} MB")
 
     return local_path
+
+
+def get_unzipped_path(zip_s3_path: str) -> str:
+    """
+    Get the S3 path where the unzipped contents of an imagery zip file would be, if they exist.
+
+    Args:
+        zip_s3_path: S3 path of the zip file (e.g., 'bucket/missions_03/000001/images/000001_images.zip')
+
+    Returns:
+        S3 path of the folder (e.g., 'bucket/missions_03/000001/images/full')
+    """
+    parent = zip_s3_path.rstrip("/").rpartition("/")[0]
+    return f"{parent}/{UNZIPPED_FOLDER}"
+
+
+def download_images(s3_folder: str, local_dir: str) -> None:
+    """
+    Download a folder of individual images from S3, keeping its subfolder structure.
+
+    Args:
+        s3_folder: S3 path of the folder (format: 'bucket/path/to/folder')
+        local_dir: Local directory to download to. Created if it does not exist.
+
+    Raises:
+        subprocess.CalledProcessError: If any image fails to download
+    """
+    rclone(
+        "copy",
+        s3_remote(s3_folder),
+        local_dir,
+        extra_flags=[
+            "--transfers",
+            str(IMAGE_TRANSFERS),
+            "--checkers",
+            str(IMAGE_TRANSFERS),
+        ],
+    )
+    n_files = sum(1 for f in Path(local_dir).rglob("*") if f.is_file())
+    print(f"  Downloaded: {n_files} files")
 
 
 def read_image_ids(path: str) -> set[str]:
@@ -156,9 +205,6 @@ def main() -> None:
         print(f"\n[{i}/{len(imagery_urls)}] Processing: {s3_path}")
 
         try:
-            # Download the zip file
-            zip_path = download_s3(s3_path, download_dir)
-
             # Determine extraction folder name (filename without .zip extension)
             filename = extract_filename_from_url(s3_path)
             if filename.lower().endswith(".zip"):
@@ -167,8 +213,16 @@ def main() -> None:
                 folder_name = filename
             extract_dir = os.path.join(download_dir, folder_name)
 
-            # Extract the zip file, then delete it to save space
-            unzip_and_delete(zip_path, extract_dir)
+            unzipped_path = get_unzipped_path(s3_path)
+            if s3_folder_exists(unzipped_path):
+                print(f"Using unzipped images in {unzipped_path}")
+                download_images(unzipped_path, extract_dir)
+            else:
+                print(f"No unzipped images in {unzipped_path}. Using zip file.")
+                zip_path = download_s3(s3_path, download_dir)
+
+                # Extract the zip file, then delete it to save space
+                unzip_and_delete(zip_path, extract_dir)
 
             print(f"  Successfully processed: {s3_path}")
 

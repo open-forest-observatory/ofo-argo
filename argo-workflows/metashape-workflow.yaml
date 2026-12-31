@@ -640,7 +640,8 @@ spec:
             value: "{{workflow.parameters.PROGRESS_INTERVAL_PCT}}"
 
     # --------- S3 IMAGERY DOWNLOAD ---------
-    # Downloads and extracts zip files containing imagery from S3
+    # Downloads imagery from S3. Given the path of each zip file, downloads the unzipped images from
+    # the full/ folder alongside it if available, or otherwise downloads and extracts the zip file
     - name: download-imagery
       inputs:
         parameters:

@@ -3,7 +3,7 @@ This script generates one derived automate-metashape config file per drone missi
 
 - `project.photo_path`: one `__DOWNLOADED__/{mission_id}_images/{sub_mission_id}` entry per sub-mission listed for the mission
 - `project.project_crs`: the UTM zone EPSG code (e.g. `EPSG::32610`) computed from the centroid of the mission polygon
-- `argo.s3_imagery_zip_download`: the S3 path of the mission's zipped imagery, `{S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip`
+- `argo.s3_imagery_zip_download`: the S3 path of the mission's zipped imagery, `{S3_DRONE_MISSIONS_PATH}/{mission_id}/images/{mission_id}_images.zip`. If the unzipped images are also on S3, in `{mission_id}/images/full/`, the workflow downloads those instead
 
 ### Usage
 Edit the constants at the top of the script, then run it with no arguments:

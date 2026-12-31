@@ -89,9 +89,9 @@ python3 /app/determine_datasets.py /data/config_list.txt
 
 ### `download_imagery.py`
 
-Script to download zipped folders of images from S3. The images are then unzipped, and optionally filtered to a subset. It relies exclusively on environment variables to pass parameters to the script. These include the following variables.
+Script to download folders of images from S3, given the paths of zip files. If the unzipped images are also on S3, in a `full/` folder alongside the zip file (e.g. `000001/images/full/` for `000001/images/000001_images.zip`), they are downloaded directly. Otherwise, the zip file is downloaded and unzipped. Either way, the images are then optionally filtered to a subset. It relies exclusively on environment variables to pass parameters to the script. These include the following variables.
 
-- `IMAGERY_ZIP_URLS`: JSON array of S3 paths to download (e.g., '["bucket/path/file.zip"]'). Paths should be in format 'bucket/path/to/file.zip' without remote prefix. The S3 connection is configured via the credentials below.
+- `IMAGERY_ZIP_URLS`: JSON array of S3 paths of zip files to download, or whose unzipped images to download if available (e.g., '["bucket/path/file.zip"]'). Paths should be in format 'bucket/path/to/file.zip' without remote prefix. The S3 connection is configured via the credentials below.
 - `DOWNLOAD_DIR`: Directory for downloads (e.g., '{TEMP_WORKING_DIR}/{workflow_name}/{iteration_id}/photogrammetry/downloaded-raw-imagery')
 - `S3_PROVIDER`: S3 provider for rclone (e.g., 'Ceph', 'AWS')
 - `S3_ENDPOINT`: S3 endpoint URL

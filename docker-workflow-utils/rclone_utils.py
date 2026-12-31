@@ -28,6 +28,9 @@ COMMON_FLAGS = [
     "NOTICE",
 ]
 
+# Exit code that rclone uses when a directory is not found
+RCLONE_DIR_NOT_FOUND = 3
+
 # Flags that improve throughput and reliability when uploading large files
 UPLOAD_FLAGS = [
     "--s3-upload-cutoff",
@@ -104,6 +107,30 @@ def rclone(
     )
     print(f"[rclone] {subcommand} {src} -> {dst}", flush=True)
     subprocess.run(cmd, check=True, env=get_s3_env())
+
+
+def s3_folder_exists(path: str) -> bool:
+    """
+    Check whether an S3 folder exists and contains anything.
+
+    Args:
+        path: S3 path in format 'bucket/path/to/folder', without any remote prefix
+
+    Raises:
+        subprocess.CalledProcessError: If the folder can't be listed for any reason other than not
+            being found
+    """
+    result = subprocess.run(
+        ["rclone", "lsf", s3_remote(path)],
+        env=get_s3_env(),
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    # Depending on its version, rclone reports a missing S3 folder as either empty or not found
+    if result.returncode == RCLONE_DIR_NOT_FOUND:
+        return False
+    result.check_returncode()
+    return bool(result.stdout.strip())
 
 
 def unzip_and_delete(zip_path: str, extract_dir: str) -> None:
