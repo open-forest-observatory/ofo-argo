@@ -34,7 +34,7 @@ pip install boto3 numpy geopandas
 
 ### 2. `compile_metadata.py`
 
-Iterates over all missions in S3, downloads their per-mission metadata GeoPackages, and concatenates them into two monolithic files covering all missions. Adds a `source_mission_set` column with the name of the folder the missions are in (e.g. `missions_03`), unless the files already have one.
+Iterates over all missions in S3, downloads their per-mission metadata GeoPackages, and concatenates them into two monolithic files covering all missions.
 
 - **Input:** Per-mission metadata files on S3 (`{missions_prefix}/{mission_id}/metadata-mission/` and `metadata-images/`)
 - **Output:** `metadata-missions-compiled.gpkg` and `metadata-images-compiled.gpkg` uploaded to `{missions_prefix}/` on S3
@@ -42,7 +42,7 @@ Iterates over all missions in S3, downloads their per-mission metadata GeoPackag
 
 ### 3. `pair_missions.py`
 
-Reads the compiled metadata and identifies valid hn/lo mission pairs based on spatial overlap, date proximity, altitude range, pitch range, and terrain-follow fidelity. Applies filters to prefer within-year pairings and drop redundant subset pairs. For each valid pair, produces cropped footprint polygons and selects the images that fall within them. The compiled metadata must have the `source_mission_set` column, which is carried through to both outputs; if it is missing, rerun step 2.
+Reads the compiled metadata and identifies valid hn/lo mission pairs based on spatial overlap, date proximity, altitude range, pitch range, and terrain-follow fidelity. Applies filters to prefer within-year pairings and drop redundant subset pairs. For each valid pair, produces cropped footprint polygons and selects the images that fall within them.
 
 - **Input:** `metadata-missions-compiled.gpkg` and `metadata-images-compiled.gpkg` (from S3 or local)
 - **Output:**

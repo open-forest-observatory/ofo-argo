@@ -18,8 +18,6 @@ Environment Variables:
     S3_ENDPOINT: S3 endpoint URL
     S3_ACCESS_KEY: S3 access key ID
     S3_SECRET_KEY: S3 secret access key
-    S3_IMAGERY_SUBSET_PATH: Optional S3 path to a file listing the images to retain, either an
-                            image metadata GeoPackage or a text file of image IDs
 
 Output:
     Prints the download directory path to stdout on success.
@@ -28,7 +26,6 @@ Output:
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -86,27 +83,6 @@ def download_s3(s3_path: str, download_dir: str) -> str:
     print(f"  Downloaded: {file_size / (1024*1024):.1f} MB")
 
     return local_path
-
-
-def read_image_ids(path: str) -> set[str]:
-    """
-    Read the IDs of the images to retain.
-
-    Args:
-        path: Path to either an image metadata GeoPackage with an image_id column, or a text file
-            with one image ID per line
-
-    Returns:
-        Set of image IDs
-    """
-    if path.endswith(".gpkg"):
-        # A GeoPackage is an SQLite database, so this doesn't need any geospatial dependencies
-        with sqlite3.connect(path) as con:
-            (table,) = con.execute("SELECT table_name FROM gpkg_contents").fetchone()
-            return {row[0] for row in con.execute(f'SELECT image_id FROM "{table}"')}
-
-    with open(path, "r") as f:
-        return {line.strip() for line in f if line.strip()}
 
 
 def main() -> None:
@@ -187,14 +163,14 @@ def main() -> None:
     # Remove downloaded images not explicitly marked for inclusion if requested
     if s3_imagery_subset_path != "":
         # If a path to a file on S3 is provided, attempt to download the corresponding file.
-        # This file is an image metadata GeoPackage, or a text file, listing the image IDs, which
-        # are the filename, minus the extension. The image ID contains the mission ID and is
-        # assumed to be unique across all files.
+        # This file is a list of images IDs which are the filename, minus the extension. The image
+        # ID contains the mission ID and is assumed to be unique across all files.
         images_subset_file = download_s3(s3_imagery_subset_path, download_dir)
 
         print(f"Trying to read from {images_subset_file}")
         # Read which image_ids to retain
-        images_subset = read_image_ids(images_subset_file)
+        with open(images_subset_file, "r") as f:
+            images_subset = [line.strip() for line in f if line.strip()]
 
         # Read all downloaded files
         downloaded_files = [f for f in Path(download_dir).rglob("*") if f.is_file()]

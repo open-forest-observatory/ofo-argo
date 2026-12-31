@@ -128,12 +128,11 @@ def process_composite(
         image_gdf = image_gdf.drop(
             columns=[c for c in camera_gdf.columns if c != "image_id"], errors="ignore"
         )
-        if not image_gdf["image_id"].isin(camera_gdf["image_id"]).any():
-            return False, "SKIP: no image_id matches between image-metadata and cameras"
+        # Merge the composite photogrammetry data into the composite imagery metadata
+        image_gdf = image_gdf.merge(camera_gdf, on="image_id")
 
-        # Merge the composite photogrammetry data into the composite imagery metadata. Keep images
-        # that have no camera, because this file defines which images photogrammetry uses.
-        image_gdf = image_gdf.merge(camera_gdf, on="image_id", how="left")
+        if len(image_gdf) == 0:
+            return False, "SKIP: no image_id matches between image-metadata and cameras"
 
         # Compute AGL summary separately for each component mission (hn and lo)
         metadata_gdf = gpd.read_file(local_mission_metadata)
