@@ -14,7 +14,7 @@ Environment Variables:
 
 import os
 import subprocess
-from typing import Dict, Iterable
+from typing import Dict, Iterable, List
 
 # Flags applied to every rclone transfer for robustness and progress logging
 COMMON_FLAGS = [
@@ -107,6 +107,29 @@ def rclone(
     )
     print(f"[rclone] {subcommand} {src} -> {dst}", flush=True)
     subprocess.run(cmd, check=True, env=get_s3_env())
+
+
+def list_s3_files(path: str) -> List[str]:
+    """
+    List all the files in an S3 folder and its subfolders.
+
+    Args:
+        path: S3 path in format 'bucket/path/to/folder', without any remote prefix
+
+    Returns:
+        File paths, relative to the folder
+
+    Raises:
+        subprocess.CalledProcessError: If the folder can't be listed
+    """
+    result = subprocess.run(
+        ["rclone", "lsf", s3_remote(path), "--recursive", "--files-only"],
+        env=get_s3_env(),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    return result.stdout.splitlines()
 
 
 def s3_folder_exists(path: str) -> bool:

@@ -34,9 +34,17 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from typing import Optional, Set
 
-from rclone_utils import rclone, s3_folder_exists, s3_remote, unzip_and_delete
+from rclone_utils import (
+    list_s3_files,
+    rclone,
+    s3_folder_exists,
+    s3_remote,
+    unzip_and_delete,
+)
 
 # Folder of unzipped images, alongside the zip file
 UNZIPPED_FOLDER = "full"
@@ -111,28 +119,37 @@ def get_unzipped_path(zip_s3_path: str) -> str:
     return f"{parent}/{UNZIPPED_FOLDER}"
 
 
-def download_images(s3_folder: str, local_dir: str) -> None:
+def download_images(
+    s3_folder: str, local_dir: str, image_ids: Optional[Set[str]] = None
+) -> None:
     """
     Download a folder of individual images from S3, keeping its subfolder structure.
 
     Args:
         s3_folder: S3 path of the folder (format: 'bucket/path/to/folder')
         local_dir: Local directory to download to. Created if it does not exist.
+        image_ids: If given, only download the images with these IDs (filenames without extension)
 
     Raises:
         subprocess.CalledProcessError: If any image fails to download
     """
-    rclone(
-        "copy",
-        s3_remote(s3_folder),
-        local_dir,
-        extra_flags=[
-            "--transfers",
-            str(IMAGE_TRANSFERS),
-            "--checkers",
-            str(IMAGE_TRANSFERS),
-        ],
-    )
+    os.makedirs(local_dir, exist_ok=True)
+    flags = ["--transfers", str(IMAGE_TRANSFERS), "--checkers", str(IMAGE_TRANSFERS)]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        if image_ids is not None:
+            all_files = list_s3_files(s3_folder)
+            files = [f for f in all_files if Path(f).stem in image_ids]
+            print(f"  In subset: {len(files)} of {len(all_files)} files")
+            if not files:
+                return
+            # The raw version of this flag doesn't treat any characters in the paths as special
+            list_path = Path(tmpdir, "files.txt")
+            list_path.write_text("\n".join(files) + "\n")
+            flags += ["--files-from-raw", str(list_path)]
+
+        rclone("copy", s3_remote(s3_folder), local_dir, extra_flags=flags)
+
     n_files = sum(1 for f in Path(local_dir).rglob("*") if f.is_file())
     print(f"  Downloaded: {n_files} files")
 
@@ -199,6 +216,17 @@ def main() -> None:
     print(f"Download directory: {download_dir}")
     print(f"Paths to download: {len(imagery_urls)}")
 
+    # If a path to a subset file on S3 is provided, read which images to retain. This file is an
+    # image metadata GeoPackage, or a text file, listing the image IDs, which are the filename, minus
+    # the extension. The image ID contains the mission ID and is assumed to be unique across all files.
+    s3_imagery_subset_path = os.environ.get("S3_IMAGERY_SUBSET_PATH", "").strip('"')
+    images_subset = None
+    if s3_imagery_subset_path != "":
+        images_subset_file = download_s3(s3_imagery_subset_path, download_dir)
+        print(f"Trying to read from {images_subset_file}")
+        images_subset = read_image_ids(images_subset_file)
+        print(f"Images in subset: {len(images_subset)}")
+
     # Process each S3 path
     failed_paths = []
     for i, s3_path in enumerate(imagery_urls, 1):
@@ -216,7 +244,7 @@ def main() -> None:
             unzipped_path = get_unzipped_path(s3_path)
             if s3_folder_exists(unzipped_path):
                 print(f"Using unzipped images in {unzipped_path}")
-                download_images(unzipped_path, extract_dir)
+                download_images(unzipped_path, extract_dir, images_subset)
             else:
                 print(f"No unzipped images in {unzipped_path}. Using zip file.")
                 zip_path = download_s3(s3_path, download_dir)
@@ -236,20 +264,9 @@ def main() -> None:
             print(f"ERROR: Unexpected error for {s3_path}: {e}")
             failed_paths.append(s3_path)
 
-    s3_imagery_subset_path = os.environ.get("S3_IMAGERY_SUBSET_PATH", "").strip('"')
-
-    # Remove downloaded images not explicitly marked for inclusion if requested
-    if s3_imagery_subset_path != "":
-        # If a path to a file on S3 is provided, attempt to download the corresponding file.
-        # This file is an image metadata GeoPackage, or a text file, listing the image IDs, which
-        # are the filename, minus the extension. The image ID contains the mission ID and is
-        # assumed to be unique across all files.
-        images_subset_file = download_s3(s3_imagery_subset_path, download_dir)
-
-        print(f"Trying to read from {images_subset_file}")
-        # Read which image_ids to retain
-        images_subset = read_image_ids(images_subset_file)
-
+    # Remove downloaded files not in the subset, if there is one. These are the images that came from
+    # zip files, which can only be downloaded whole, and the subset file itself.
+    if images_subset is not None:
         # Read all downloaded files
         downloaded_files = [f for f in Path(download_dir).rglob("*") if f.is_file()]
 
@@ -259,6 +276,10 @@ def main() -> None:
         print(f"Removing {len(files_to_delete)} files not in subset")
         for f in files_to_delete:
             os.remove(f)
+
+        n_missing = len(images_subset - {f.stem for f in downloaded_files})
+        if n_missing > 0:
+            print(f"WARNING: {n_missing} images in the subset were not found")
 
     # Report results
     print("\n" + "=" * 60)
