@@ -8,6 +8,10 @@ Outputs:
     to overlap with lo, lo cropped to 100 m beyond hn footprint).
   - selected-composites-images.gpkg: images falling within each pair polygon.
 
+Both outputs have a source_mission_set column with the folder the missions came from
+(e.g. missions_03). It is carried over from the compiled metadata, which must have it
+(see compile_metadata.py).
+
 Usage:
     # From S3, save locally and upload results:
     python pair_missions.py \
@@ -150,6 +154,18 @@ def upload_s3_file(client, bucket, key, local_path):
 # ---------------------------------------------------------------------------
 # AGL sanity check
 # ---------------------------------------------------------------------------
+
+
+def check_source_mission_set(gdf, path):
+    """Exit with an error unless every row records which folder its mission is from."""
+    if (
+        "source_mission_set" not in gdf.columns
+        or gdf["source_mission_set"].isna().any()
+    ):
+        sys.exit(
+            f"ERROR: {path} has a missing or incomplete source_mission_set column. "
+            "Recreate it with compile_metadata.py."
+        )
 
 
 def apply_nominal_agl_fallback(missions_gdf, images_gdf):
@@ -699,7 +715,18 @@ def main():
         images_path = local_images
 
     missions_gdf = gpd.read_file(missions_path)
+    check_source_mission_set(missions_gdf, missions_path)
     images_gdf = gpd.read_file(images_path)
+    check_source_mission_set(images_gdf, images_path)
+
+    # The two files are specified separately when local, so make sure they go together
+    mission_sets = set(missions_gdf["source_mission_set"])
+    image_sets = set(images_gdf["source_mission_set"])
+    if mission_sets != image_sets:
+        sys.exit(
+            "ERROR: the missions and images are from different folders: "
+            f"{sorted(mission_sets)} and {sorted(image_sets)}"
+        )
 
     print(
         f"Loaded {len(missions_gdf)} missions, {len(images_gdf)} images",
@@ -726,6 +753,11 @@ def main():
 
     # ---- Prefer within-year pairings --------------------------------------
     pairs, pair_polygons = filter_prefer_within_year(pairs, pair_polygons)
+
+    # Record which folder each mission came from (the images already have this)
+    pair_polygons["source_mission_set"] = pair_polygons["mission_id"].map(
+        missions_gdf.set_index("mission_id")["source_mission_set"]
+    )
 
     # Back to geographic CRS for output
     pair_polygons_out = pair_polygons.to_crs("EPSG:4326")

@@ -407,7 +407,7 @@ spec:
           - name: DOWNLOAD_DIR
             value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.project-name}}/imagery-downloads"
           - name: S3_IMAGERY_SUBSET_PATH
-            value: "{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.project-name}}/{{inputs.parameters.project-name}}_images_subset.txt"
+            value: "{{workflow.parameters.S3_BUCKET_PUBLIC}}/{{workflow.parameters.S3_DATA_FOLDER}}/{{inputs.parameters.project-name}}/metadata-images/{{inputs.parameters.project-name}}_image-metadata.gpkg"
           - name: S3_PROVIDER
             valueFrom:
               secretKeyRef:

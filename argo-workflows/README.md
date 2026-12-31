@@ -15,7 +15,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 ### Per-dataset inputs
 - **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
 - **Raw images**: The zipped images of each constituent mission, at `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`.
-- **Image subset list**: A text file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{dataset_name}_images_subset.txt` listing the image IDs (filenames without extension) that were used for photogrammetry, one per line. Downloaded images not in this list are deleted. This file is produced during photogrammetry config prep (`photogrammetry-config-prep/create-derived-configs-paired-mission.py`).
+- **Image subset list**: The image metadata file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/metadata-images/{dataset_name}_image-metadata.gpkg`, whose `image_id` column lists the image IDs (filenames without extension) that were used for photogrammetry. Downloaded images not in this list are deleted. This file is uploaded by `docker-workflow-utils/manually-run-utilities/generate_mission_pairs/upload_paired_metadata_by_project.py`.
 - **Values read from the photogrammetry products**: Two values are read from each dataset's photogrammetry files, so they don't need to be supplied and can differ between datasets in the same run:
   - The **mesh CRS** is the EPSG code in the log's `project_crs` (e.g. `EPSG::32610` gives `32610`). This assumes the mesh was exported in the project CRS, the same assumption made by `multiview-training-data-prep.yaml`.
   - The **original image location** is taken from the first camera's `label` in the cameras file, up to and including `downloaded-raw-imagery`. Each label is the absolute path the image had when photogrammetry was run, and the workflow needs this location to match rendered views back to the downloaded images. The cameras file is used rather than the log's `photo_path`, because runs resumed from a saved project have no `photo_path`, and their images keep the paths from the run that first added them.
@@ -59,7 +59,7 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`S3_BUCKET_PUBLIC`** (default: `"ofo-public"`): S3 bucket that inputs are read from and outputs are written to.
 
-- **`S3_DATA_FOLDER`** (default: `"drone/mission-composites_01"`): Folder within `S3_BUCKET_PUBLIC` containing the mission composite photogrammetry products and image subset lists. Outputs are also written under this folder.
+- **`S3_DATA_FOLDER`** (default: `"drone/mission-composites_01"`): Folder within `S3_BUCKET_PUBLIC` containing the mission composite photogrammetry products and image metadata. Outputs are also written under this folder.
 
 - **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing the zipped raw imagery for each individual mission.
 
