@@ -14,7 +14,7 @@ Environment Variables:
 
 import os
 import subprocess
-from typing import Dict, Iterable
+from typing import Dict, Iterable, List
 
 # Flags applied to every rclone transfer for robustness and progress logging
 COMMON_FLAGS = [
@@ -27,6 +27,9 @@ COMMON_FLAGS = [
     "--stats-log-level",
     "NOTICE",
 ]
+
+# Exit code that rclone uses when a directory is not found
+RCLONE_DIR_NOT_FOUND = 3
 
 # Flags that improve throughput and reliability when uploading large files
 UPLOAD_FLAGS = [
@@ -104,6 +107,53 @@ def rclone(
     )
     print(f"[rclone] {subcommand} {src} -> {dst}", flush=True)
     subprocess.run(cmd, check=True, env=get_s3_env())
+
+
+def list_s3_files(path: str) -> List[str]:
+    """
+    List all the files in an S3 folder and its subfolders.
+
+    Args:
+        path: S3 path in format 'bucket/path/to/folder', without any remote prefix
+
+    Returns:
+        File paths, relative to the folder
+
+    Raises:
+        subprocess.CalledProcessError: If the folder can't be listed
+    """
+    result = subprocess.run(
+        ["rclone", "lsf", s3_remote(path), "--recursive", "--files-only"],
+        env=get_s3_env(),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    return result.stdout.splitlines()
+
+
+def s3_folder_exists(path: str) -> bool:
+    """
+    Check whether an S3 folder exists and contains anything.
+
+    Args:
+        path: S3 path in format 'bucket/path/to/folder', without any remote prefix
+
+    Raises:
+        subprocess.CalledProcessError: If the folder can't be listed for any reason other than not
+            being found
+    """
+    result = subprocess.run(
+        ["rclone", "lsf", s3_remote(path)],
+        env=get_s3_env(),
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    # Depending on its version, rclone reports a missing S3 folder as either empty or not found
+    if result.returncode == RCLONE_DIR_NOT_FOUND:
+        return False
+    result.check_returncode()
+    return bool(result.stdout.strip())
 
 
 def unzip_and_delete(zip_path: str, extract_dir: str) -> None:

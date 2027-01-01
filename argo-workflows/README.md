@@ -14,8 +14,8 @@ Each dataset listed in the datasets file is processed independently and in paral
 
 ### Per-dataset inputs
 - **Photogrammetry products**: The cameras file, mesh, CHM, DTM and photogrammetry log must be at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{PHOTOGRAMMETRY_SUBFOLDER}/full/`, named `{dataset_name}_cameras.xml`, `{dataset_name}_mesh.ply`, `{dataset_name}_chm-mesh.tif`, `{dataset_name}_dtm-ptcloud.tif` and `{dataset_name}_log.txt`. The dataset fails (i.e. the pod errors with a task-specific error) if any of these is missing.
-- **Raw images**: The zipped images of each constituent mission, at `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`.
-- **Image subset list**: A text file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/{dataset_name}_images_subset.txt` listing the image IDs (filenames without extension) that were used for photogrammetry, one per line. Downloaded images not in this list are deleted. This file is produced during photogrammetry config prep (`photogrammetry-config-prep/create-derived-configs-paired-mission.py`).
+- **Raw images**: The images of each constituent mission, in `s3:{S3_BUCKET_PUBLIC}/{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/full/`.
+- **Image subset list**: The image metadata file at `s3:{S3_BUCKET_PUBLIC}/{S3_DATA_FOLDER}/{dataset_name}/metadata-images/{dataset_name}_image-metadata.gpkg`, whose `image_id` column lists the image IDs (filenames without extension) that were used for photogrammetry. Downloaded images not in this list are deleted. This file is uploaded by `docker-workflow-utils/manually-run-utilities/generate_mission_pairs/upload_paired_metadata_by_project.py`.
 - **Values read from the photogrammetry products**: Two values are read from each dataset's photogrammetry files, so they don't need to be supplied and can differ between datasets in the same run:
   - The **mesh CRS** is the EPSG code in the log's `project_crs` (e.g. `EPSG::32610` gives `32610`). This assumes the mesh was exported in the project CRS, the same assumption made by `multiview-training-data-prep.yaml`.
   - The **original image location** is taken from the first camera's `label` in the cameras file, up to and including `downloaded-raw-imagery`. Each label is the absolute path the image had when photogrammetry was run, and the workflow needs this location to match rendered views back to the downloaded images. The cameras file is used rather than the log's `photo_path`, because runs resumed from a saved project have no `photo_path`, and their images keep the paths from the run that first added them.
@@ -25,7 +25,7 @@ Each dataset listed in the datasets file is processed independently and in paral
 ## Steps
 The workflow completes the following steps for each dataset.
 - **Downloading photogrammetry products**: Download the mesh, cameras, CHM, DTM and log from S3, and read the mesh CRS from the log and the original image location from the cameras file.
-- **Downloading imagery**: Download and unzip the images of each constituent mission, then delete any image not in the image subset list. This runs in parallel with the steps below until chipping.
+- **Downloading imagery**: Download the images of each constituent mission that are in the image subset list. This runs in parallel with the steps below until chipping.
 - **Tree detection**: Using the two-stage geometric detector from [tree-detection-framework](https://github.com/open-forest-observatory/tree-detection-framework), first detect tree tops from the CHM and then segment the crowns with watershed. This produces a tree tops file and a tree crowns file, linked by the crown's `treetop_unique_ID` field. Detector settings other than `CHIP_SIZE` and `CHIP_STRIDE` (resolution of 0.12 m, raster blur sigma of 0.333, 10 m edge suppression, and the tree top detector's `b` and `c` coefficients) are fixed in the workflow file.
 - **Instance ID rendering**: Using [geograypher](https://github.com/open-forest-observatory/geograypher), render the `unique_ID` field of the tree crowns to the perspective of each image, using the mesh, cameras and DTM, with a 2 m ground height threshold. These renders are saved in a folder structure that parallels the input imagery.
 - **Chipping**: Crop out the view of each tree from each image and mask the background. The output has one folder of chips per input image, and within that folder each chip is named by the `unique_ID` of the tree crown that generated it.
@@ -59,9 +59,9 @@ Trees that were not visible in any image have empty values in these columns. The
 
 - **`S3_BUCKET_PUBLIC`** (default: `"ofo-public"`): S3 bucket that inputs are read from and outputs are written to.
 
-- **`S3_DATA_FOLDER`** (default: `"drone/mission-composites_01"`): Folder within `S3_BUCKET_PUBLIC` containing the mission composite photogrammetry products and image subset lists. Outputs are also written under this folder.
+- **`S3_DATA_FOLDER`** (default: `"drone/mission-composites_01"`): Folder within `S3_BUCKET_PUBLIC` containing the mission composite photogrammetry products and image metadata. Outputs are also written under this folder.
 
-- **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing the zipped raw imagery for each individual mission.
+- **`S3_IMAGERY_FOLDER`** (default: `"drone/missions_03"`): Folder within `S3_BUCKET_PUBLIC` containing a folder for each individual mission, with its raw imagery.
 
 - **`PHOTOGRAMMETRY_SUBFOLDER`** (default: `"photogrammetry_01"`): Which photogrammetry run to use. Products are downloaded from, and outputs uploaded to, this subfolder of each dataset.
 
@@ -103,7 +103,7 @@ argo submit -n argo argo-workflows/species-prediction-workflow.yaml \
   -p DETECTED_TREES_SUBFOLDER="detected-trees_0002"
 ```
 
-# Registring Field Trees to Drone Products
+# Registering Field Trees to Drone Products
 There may be a spatial miss-alignment between the field reference data and the drone products. This is primarily driven by differences in the GPS bias between the surveys. The `register-field-trees-to-CHM.yaml` workflow can be used to estimate a shift which best aligns the field data with the drone products, specifically by using the CHM. This approach determines the shift which produces the best correlation between the field trees heights and the corresponding locations on the CHM. This is done in a two-stage coarse-to-fine manner.
 
 The workflow takes as input field trees and field plot bounds from the shared data drive and downloads drone mission metadata and CHM products from `S3`. For each overlapping pair of field plot and drone mission, the output is a `.csv` file containing the shift which would best align the field trees to the corresponding CHM, with associated quality metrics. This file is uploaded to S3 and follows the convention `{missions dir}/{mission ID}/{photogrammetry ID}/ground-reference-shifts/{mission ID}_{plot ID}_ground-reference-shift.csv`. This means it can be uploaded into the processed data folder tree if desired.
@@ -116,7 +116,7 @@ For each paired drone mission ID and ground reference plot ID, the following ste
 - If the shift is predicted to be high quality, the file defining the computed shift is uploaded to S3. In this case, all temporary data associated with this pair is removed from `per-pair-data`, a temporary folder associated with the current workflow run.
 - If the shift does not meet the high quality criteria, a visualization is produced in the `shifts-to-validate` subfolder of the temp directory. Similarly, the raw data and computed shift is retained in the `per-pair-data` subfolder. In many cases, the computed shift is correct despite failing to meet the criteria for automatic inclusion. Therefore, it is suggested to manually inspect the `shifts-to-validate` visualizations and manually upload the subset of shifts that look correct. The data remaining in `per-pair-data` can be used to compute manual shifts. The standalone script `compute-shifts-from-manual/compute_shift_from_manual.py` can be used to compute the shifts corresponding to the manual adjustments. This script depends on the [tree-registration-and-matching](https://github.com/open-forest-observatory/tree-registration-and-matching/tree/main) project and should be run in the corresponding environment.
 
-### Parameters
+## Parameters
 
 - **`DATASETS_FILE`** (required): Path to a `.csv` file on the mounted volume specifying the (drone mission, field plot) pairs to run on. It should have no header and one line per pair, with three columns ordered: drone mission ID, field plot ID, photogrammetry ID. Drone mission IDs should be zero-padded to six digits and field plot IDs to four. The photogrammetry ID is the photogrammetry run to use for that pair (e.g. `photogrammetry_03`). Each pair may only be given one photogrammetry ID; repeated lines for the same pair are ignored, and the workflow fails if a pair is listed with two different photogrammetry IDs.
 
@@ -185,40 +185,40 @@ postprocessing_02:
       min_area_threshold: 25.0
 ```
 
-## Creating chips for model training
+# Creating chips for species prediction model training
 The `multiview-training-data-prep.yaml` workflow is used to produce training data for tree-level attribute prediction tasks, such as predicting tree species. Specifically, the model operates (both for training and inference) on each individual view of a given tree, taken from the raw drone images captured by the survey. This process begins with manually collected field reference data and predicted tree crowns detected from drone-derived photogrammetry products. Then, the drone and field trees are matched and the matched drone crowns are rendered to the perspective of each image. These renders are then chipped to provided one image per view of each matched trees. These chips can be linked back to the attributes of the field tree and used to train a model for any attribute which was surveyed. Additionally, this workflow predicts a live/dead status for each view and adds the predicted status to the tree-level metadata. All data is uploaded to `S3` and can be downloaded to train models. A publication summarizing this workflow can be found [here](https://ecoevorxiv.org/repository/view/13675).
 
-### Inputs
-#### Workflow level-inputs
+## Inputs
+### Workflow level-inputs
 - **Which datasets to run**
 You directly specifies which field-drone pairs to process in a two column csv file. The file should not contain a header. The first field represents which drone dataset to use. This can either be the `ofo_drone_mission_id` (padded to six digits) or a concatenation of two `id`s separated by an `_`, such as when nadir and oblique data is processed together. Note that concatenated IDs should always have the nadir ID first. The second field is the `ofo_plot_id` (padded to four digits). This file is pointed to by the `DATASETS_FILE` workflow parameter. An example row of the file for a paired mission is `001439_001440, 0045` and for a single mission,`001439, 0045`. In almost all cases, the file should only contain one format of missions (either paired or single) since this workflow expects all photogrammetry products to be uploaded to the same `S3_PROCESSED_MISSIONS_FOLDER` folder, which has only one format of mission.
 - **Ground reference information**: You must provide two files on the `ofo-share` describing the field-surveyed tree points and the corresponding bounds of the surveyed plots. These files should both contain the `plot_id` key, which describes which surveyed plot they correspond to. The workflow parameters that control these inputs are `GROUND_REFERENCE_TREES_FILE` and `GROUND_REFERENCE_PLOTS_FILE`.
 - **Live/dead classification model**: This generates predictions from individual cropped views of each tree of whether it is alive or not. This information can be later used to filter the training data only to live trees. The workflow parameters that control this are `LD_MODEL_PATH` and `LD_CONFIG_PATH`.
 
-#### Per-pairing inputs:
+### Per-pairing inputs:
 - **Photogrammetry products**: The mesh file representing the 3D geometry of the scene and the cameras file representing the location and orientation of each camera is used for rendering and the CHM is used for tree detection. One set of photogrammetry data must be provided per drone mission. The photogrammetry files should be at the following path `s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/full/`. In this path, `PROCESSED_DRONE_DATASET_ID` represents the `ofo_drone_mission_id` or concatenation thereof provided as the first input column and `S3_PROCESSED_MISSIONS_FOLDER` and `PHOTOGRAMMETRY_ID` are workflow-level parameters.
 - **Plot-drone spatial registration**: The spatial shift which aligns the photogrammetry data to the field survey data. This is represented as an x-y shift associated with a specific projected CRS. The shift file should be at `s3:{S3_PROCESSED_MISSIONS_FOLDER}/{PROCESSED_DRONE_DATASET_ID}/{PHOTOGRAMMETRY_ID}/ground-reference-shifts/{PAIR_NAME}_ground-reference-shift.csv`. In this path, `PROCESSED_DRONE_DATASET_ID` represents the `ofo_drone_mission_id` or concatenation thereof provided as the first input column and `S3_PROCESSED_MISSIONS_FOLDER` and `PHOTOGRAMMETRY_ID` are workflow-level parameters. The `PAIR_NAME` represents the concatenation of the `PROCESSED_DRONE_DATASET_ID` and `ofo_plot_id`.
-- **Raw images**: The multiview drone images. The zipped folders of images should be found at `s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip`. The `S3_IMAGERY_FOLDER` is a workflow-level parameter and the `ofo_drone_mission_id` is parsed (potentially split) from the input file.
+- **Raw images**: The multiview drone images. The images should be found in `s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/full/`. The `S3_IMAGERY_FOLDER` is a workflow-level parameter and the `ofo_drone_mission_id` is parsed (potentially split) from the input file.
 
-### Steps
+## Steps
 The workflow completes the following steps.
 - Downloads the photogrammetry products, drone mission boundary, and the shift between the photogrammetry and field data. This step will fail if any files are missing or fail to download.
 - Detect the tree tops and tree crowns from the drone CHM.
 - Shifts the field trees to match the tree tops. This step will fail if an invalid shift file is provided.
 - Matches the field trees to the tree tops. This in turn links to the tree crowns by way of the crown's `tree_top_unique_id` and the tree top's `unique_id`. This step will fail if insufficient matches are identified.
-- Download the zipped drone images and extract them.
+- Download the drone images.
 - Renders the crown's `unique_id` to the perspective of each image.
 - Crops out each individual tree. This step also masks the background with gray.
 - Generate per-view predictions of live vs. dead with the provided pretrained computer vision model.
 - Aggregate predictions at the tree level to determine which trees are dead by a majority vote across all views of it.
 - Finally, the masked crops and the matched crowns (now with all information from the field trees and predicted live/dead status) are uploaded to S3.
 
-### Outputs
+## Outputs
 For each line in the input, a separate training dataset is uploaded. In the following lines, the `pair_name` parameter represents the concatenation of the two columns in the input file. The `S3_TRAINING_OUTPUT_FOLDER` is a workflow-level parameter.
 - The geospatial crown delineations can be found at `s3:{S3_TRAINING_OUTPUT_FOLDER}/{pair_name}/{pair_name}_matched-trees.gpkg`. The `unique_ID` field matches to the rendered chips in the next bullet and the `live_dead` field represents whether it was predicted as live or dead based on the multiview crops and provided model. This file contains all the columns from the field reference trees that were matched to the crowns.
 - The chips can be found at `s3:{S3_TRAINING_OUTPUT_FOLDER}/{pair_name}/chips/` in a nested folder structure. The folders structure represents the structure of the input images, with the leaf folders corresponding to an individual image (minus the suffix). Within each folder, the individual images are named based on the `unique_ID` from the bullet above, padded to five digits. Using this linking, a model could be trained for any attribute provided in the initial field reference data.
 
-## Ingest under canopy data
+# Ingest under canopy data
 This workflow (`ingest-under-canopy-imagery-workflow.yaml`) is designed to standardize undercanopy GoPro imagery. A folder of all the imagery is provided and the first step is to subset the data into individual collects. This is done through a combination of filename prefix matching and date matching. Then, the imagery is reorganized into a standardized format. Per-image metadata is extracted and uploaded to S3. Then, the reorganized images are zipped and uploaded to S3 as well. After both complete, all temporary data is deleted from local storage. This process is repeated independently for each collect.
 
 The input arguments are described in comments in detail in the `arguments -> parameters` section of the workflow file. An important one is `COLLECTS_FILE`. This is a `.csv` that contains the per-collect information required to perform the standardization. As described in the workflow file, this input file should have at least the following four columns (others will be ignored):
@@ -241,14 +241,14 @@ argo submit -n argo argo-workflows/ingest-under-canopy-workflow.yaml \
 
 The processing will fail for a given collect if no images both match the specified file prefixes and the specified time bounds. If there is a gap in image timestamps, this will be logged as a warning, but will not cause the dataset to fail. These warnings can be viewed in the `report-warnings` step in the Argo UI. This step will only be run after all datasets finish.
 
-## Train classification model on pre-chipped imagery
+# Train classification model on pre-chipped imagery
 The `Create chips for model training` workflow creates training data consisting of masked views of individual trees. This workflow (`train-classification-model.yaml`) downloads this data from S3 and uses it to train a classificaiton model that can be used to perform species prediction on unseen data. This model is then uploaded to S3 and all intermediate local data is deleted.
 
 This workflow runs by first downloading all the required chipped data and the tree-level metadata saved as a `.gpkg` data format. At this stage, there is the option to filter based on whether the data comes from oblique or nadir views, but only in the cases where the data is generated from paired missions. These datasets are organized into train and test folders based on the user specification, but all files retain their original naming. Then, using the tree-level metadata, these files are reorganzed to be sequentially numbered in class-level folders. The user can optionally specify a class-level remapping to update and optionally merge classes contained in the metadata.
 
 From there, a model is trained using the `MMPretrain` framework. Once trained, this model is uploaded to S3 along with the associated config file and training logs. Finally, the downloaded data is all removed from local storage.
 
-### Parameters
+## Parameters
 
 - **`DATASETS_FILE`** (required): Path to a file on the mounted volume specifying what data to train on. This should be a text file with two columns (comma-separated; no column headers). The first column specifies each dataset in the format it appears on S3 — either `<drone_mission_id>_<plot_id>` or `<drone_mission_id_nadir>_<drone_mission_id_oblique>_<plot_id>` for the single or paired mission case. The second column should be either `"train"` or `"val"`.
 
@@ -280,10 +280,10 @@ From there, a model is trained using the `MMPretrain` framework. Once trained, t
 
 - **`OFO_ARGO_UTILS_IMAGE_TAG`** (default: `"main"`): Version tag for the argo-workflow-utils Docker image, used to download the training data and upload the model.
 
-## Evaluate classification model on pre-chipped imagery
+# Evaluate classification model on pre-chipped imagery
 This workflow (`evaluate-classification-model.yaml`) measures how well a trained species classification model predicts the species recorded in the field. It uses the same pre-chipped data as the `Train classification model` workflow, created by the `Create chips for model training` workflow, so it should be run on datasets that were held out from training.
 
-### Steps
+## Steps
 The workflow completes the following steps for each dataset in parallel.
 - **Download**: Download the chips and the per-tree metadata (`{dataset_id}_matched-trees.gpkg`, always the original labels) from S3. The metadata contains the drone-detected crowns that were matched to a field tree, with the field attributes added. Each chip is named by the `unique_ID` of the crown it shows, which links it to these attributes. As in training, `MISSION_TYPE` can restrict paired datasets to nadir or oblique chips.
 - **Prediction**: Classify every chip with the model, using `MMPretrain` on a GPU node.
@@ -297,7 +297,7 @@ The workflow completes the following steps for each dataset in parallel.
   Precision, recall and F1 are computed per class with `compare_field_drone_attributes` from [tree-registration-and-matching](https://github.com/open-forest-observatory/tree-registration-and-matching), along with overall accuracy and the macro and weighted averages.
 - **Cleanup**: Delete the downloaded chips and per-chip predictions. The evaluation results are kept. If a dataset fails, its intermediate files are left in place for debugging.
 
-### Outputs
+## Outputs
 For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow_name}/{dataset_id}/`. Nothing is uploaded to S3.
 - `{dataset_id}_tree-predictions.gpkg`: the matched crowns with the field attributes and the `species_prediction`, `species_prediction_frac_matching_mode` and `species_prediction_n_preds` columns. This file is written before any filtering, so it contains every matched tree.
 - `{dataset_id}_species-metrics.json`: the evaluation results, with the following keys:
@@ -308,7 +308,7 @@ For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow
   - The settings used: `reference_attribute`, `class_remap_file` and `filter_dead_trees`.
 - `{dataset_id}_confusion-matrix.png`: confusion matrix of the reference (rows) against predicted (columns) classes.
 
-### Parameters
+## Parameters
 
 - **`DATASETS_FILE`** (required): Path to a file on the mounted volume listing the datasets to evaluate. This should be a text file with two columns (comma-separated; no column headers). The first column is the drone mission ID, either `<drone_mission_id>` or `<drone_mission_id_nadir>_<drone_mission_id_oblique>` for paired missions. The second is the ID of the plot it was paired with. For example, `000004_000005, 0010` evaluates the dataset stored on S3 as `000004_000005_0010`.
 
@@ -333,7 +333,7 @@ For each dataset, the following files are written to `{RESULTS_FOLDER}/{workflow
 
 - **`OFO_ARGO_UTILS_IMAGE_TAG`**, **`MMPRETRAIN_IMAGE_TAG`**, **`TCF_IMAGE_TAG`**, **`TRAM_IMAGE_TAG`** (default: `"main"`): Version tags for the argo-workflow-utils (download and cleanup), mmpretrain (prediction), tree-classification-framework (aggregation) and tree-registration-and-matching (evaluation) Docker images.
 
-# Segmenent under canopy meshes
+# Segment under canopy meshes
 
 We have collected data from the forest understory (under canopy) using a GoPro360 action camera. This captures spherical panoramas representing data from all directions. The same photogrammetry workflow as used for over-canopy drone data can be run on these images to build a 3D model of the scene. From there, this workflow segments the mesh model into regions of different functional types.
 

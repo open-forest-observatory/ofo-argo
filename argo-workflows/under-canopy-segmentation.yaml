@@ -112,9 +112,12 @@ spec:
             template: download-imagery
             arguments:
               parameters:
-                # The imagery from each dataset is stored in a zip file with the structure
+                # The under-canopy imagery is only on S3 as zip files, unlike the drone imagery, so
+                # the zip file is specified rather than the dataset folder, with the structure
                 # {s3 bucket}/{s3 imagery folder}/{collect_ID}/images/{collect_ID}_images.zip
-                - name: imagery-zip-downloads
+                # Once the images are also on S3 unzipped, in {collect_ID}/images/full/, change this to the
+                # dataset folder: {s3 bucket}/{s3 imagery folder}/{collect_ID}
+                - name: imagery-paths
                   value: "[\"{{workflow.parameters.S3_IMAGERY_FOLDER}}/{{inputs.parameters.collect-id}}/images/{{inputs.parameters.collect-id}}_images.zip\"]"
                 - name: download-folder
                   value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.collect-id}}/imagery-downloads"
@@ -295,7 +298,7 @@ spec:
     - name: download-imagery
       inputs:
         parameters:
-          - name: imagery-zip-downloads
+          - name: imagery-paths
           - name: download-folder
       container:
         image: ghcr.io/open-forest-observatory/argo-workflow-utils:{{workflow.parameters.OFO_ARGO_UTILS_IMAGE_TAG}}
@@ -304,8 +307,8 @@ spec:
             mountPath: /data
         command: ["python3", "/app/download_imagery.py"]
         env:
-          - name: IMAGERY_ZIP_URLS
-            value: "{{inputs.parameters.imagery-zip-downloads}}"
+          - name: IMAGERY_PATHS
+            value: "{{inputs.parameters.imagery-paths}}"
           - name: DOWNLOAD_DIR
             value: "{{inputs.parameters.download-folder}}"
           - name: S3_PROVIDER

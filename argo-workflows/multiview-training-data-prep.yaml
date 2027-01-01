@@ -64,7 +64,7 @@ spec:
       - name: S3_PROCESSED_MISSIONS_FOLDER
         value: "ofo-public/drone/mission-composites_01"
       # Folder on S3 (starting with the bucket) where the single-mission imagery is stored. The full
-      # path to the images should be s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip
+      # path to the images should be s3:{S3_IMAGERY_FOLDER}/{ofo_drone_mission_id}/images/full/
       - name: S3_IMAGERY_FOLDER
         value: "ofo-public/drone/missions_03"
       # Folder on S3 (starting with the bucket) where output training chips and matched crowns will
@@ -164,8 +164,8 @@ spec:
                   value: "{{item.processed-drone-dataset-id}}"
                 - name: drone-ground-pair-name
                   value: "{{item.drone-ground-pair-name}}"
-                - name: imagery-zip-urls
-                  value: "{{item.imagery-zip-urls}}"
+                - name: imagery-paths
+                  value: "{{item.imagery-paths}}"
             # Continue processing remaining pairs even if one fails
             withParam: "{{steps.determine-datasets.outputs.result}}"
 
@@ -176,7 +176,7 @@ spec:
           - name: processed-drone-dataset-id
           # Derived as "{processed-drone-dataset-id}_{ground-plot-id}"; used to name per-pair output files/folders.
           - name: drone-ground-pair-name
-          - name: imagery-zip-urls
+          - name: imagery-paths
       dag:
         # failFast=false ensures other pairs continue if this one fails
         failFast: true
@@ -268,8 +268,8 @@ spec:
             depends: "match-ground-reference-attributes.Succeeded"
             arguments:
               parameters:
-                - name: imagery-zip-urls
-                  value: "{{inputs.parameters.imagery-zip-urls}}"
+                - name: imagery-paths
+                  value: "{{inputs.parameters.imagery-paths}}"
                 - name: drone-ground-pair-name
                   value: "{{inputs.parameters.drone-ground-pair-name}}"
 
@@ -370,7 +370,7 @@ spec:
                       "processed-drone-dataset-id": processed_drone_dataset_id,
                       "ground-plot-id": ground_plot_id,
                       "drone-ground-pair-name": f"{processed_drone_dataset_id}_{ground_plot_id}",
-                      "imagery-zip-urls": [f"{{workflow.parameters.S3_IMAGERY_FOLDER}}/{ofo_drone_mission_id}/images/{ofo_drone_mission_id}_images.zip" for ofo_drone_mission_id in ofo_drone_mission_ids]
+                      "imagery-paths": [f"{{workflow.parameters.S3_IMAGERY_FOLDER}}/{ofo_drone_mission_id}" for ofo_drone_mission_id in ofo_drone_mission_ids]
                   })
           json.dump(datasets, sys.stdout)
 
@@ -549,13 +549,13 @@ spec:
                 name: s3-credentials
                 key: secret_key
 
-    # Download raw drone imagery zip(s) and extract them into per-pair subdirectory.
-    # Two zip files are passed (nadir + oblique), producing the two top-level subfolders
+    # Download the raw drone images of each mission into a per-pair subdirectory.
+    # Two mission folders are passed (nadir + oblique), producing the two top-level subfolders
     # that chip_images.py expects.
     - name: download-raw-imagery
       inputs:
         parameters:
-          - name: imagery-zip-urls
+          - name: imagery-paths
           - name: drone-ground-pair-name
       nodeSelector:
         feature.node.kubernetes.io/workload-type: cpu
@@ -566,8 +566,8 @@ spec:
             mountPath: /data
         command: ["python3", "/app/download_imagery.py"]
         env:
-          - name: IMAGERY_ZIP_URLS
-            value: "{{inputs.parameters.imagery-zip-urls}}"
+          - name: IMAGERY_PATHS
+            value: "{{inputs.parameters.imagery-paths}}"
           - name: DOWNLOAD_DIR
             value: "{{workflow.parameters.TEMP_FOLDER}}/{{workflow.name}}/{{inputs.parameters.drone-ground-pair-name}}/imagery-downloads"
           - name: S3_PROVIDER

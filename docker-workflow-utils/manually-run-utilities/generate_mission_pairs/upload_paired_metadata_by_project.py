@@ -2,6 +2,11 @@
 Split the composite outputs of pair_missions.py into per-composite metadata folders
 and upload each folder to S3.
 
+Reads selected-composites-images.gpkg and selected-composites-polygons.gpkg from
+S3_COMPOSITE_MISSIONS_PATH, unless local files are given. pair_missions.py only saves them
+there if run with --s3-upload-composites-folder. The date that each S3 file was last
+modified is printed, to help notice if it is out of date.
+
 Outputs (per composite, locally under OUTPUT_FOLDER and on S3 under
 S3_COMPOSITE_MISSIONS_PATH):
   - {composite_id}/metadata-images/{composite_id}_image-metadata.gpkg
@@ -14,6 +19,11 @@ Usage:
     # Skip composites whose image and mission metadata files already exist on S3:
     python upload_paired_metadata_by_project.py --skip-existing
 
+    # Use local outputs of pair_missions.py instead of the ones on S3:
+    python upload_paired_metadata_by_project.py \
+        --local-images selected-composites-images.gpkg \
+        --local-polygons selected-composites-polygons.gpkg
+
 Requirements:
     - geopandas
     - rclone with a configured js2s3 remote (RCLONE_CONFIG_JS2S3_* env vars)
@@ -22,20 +32,19 @@ Requirements:
 import argparse
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import geopandas as gpd
 
-IMAGERY_METADATA_FILE = (
-    "/ofo-share/scratch/derek/tmp_pairing/selected-composites-images.gpkg"
-)
-BOUNDARY_METADATA_FILE = (
-    "/ofo-share/scratch/derek/tmp_pairing/selected-composites-polygons.gpkg"
-)
 OUTPUT_FOLDER = "/ofo-share/scratch/derek/tmp_pairing/per-mission-metadata"
 
 RCLONE_REMOTE = "js2s3"
 S3_COMPOSITE_MISSIONS_PATH = "ofo-public/drone/mission-composites_01"
+
+# Outputs of pair_missions.py, in S3_COMPOSITE_MISSIONS_PATH
+IMAGES_FILENAME = "selected-composites-images.gpkg"
+POLYGONS_FILENAME = "selected-composites-polygons.gpkg"
 
 
 def rclone_copy(src, dst):
@@ -43,6 +52,19 @@ def rclone_copy(src, dst):
     cmd = ["rclone", "copy", src, dst, "--transfers", "8", "--checkers", "8"]
     print(f"  rclone copy {src} -> {dst}", file=sys.stderr)
     subprocess.run(cmd, check=True)
+
+
+def read_gpkg_from_s3(filename):
+    """Read a GeoPackage from S3_COMPOSITE_MISSIONS_PATH, printing when it was last modified."""
+    remote = f"{RCLONE_REMOTE}:{S3_COMPOSITE_MISSIONS_PATH}/{filename}"
+    cmd = ["rclone", "lsf", "--format", "t", remote]
+    result = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True)
+    print(f"Reading {remote} (last modified {result.stdout.strip()})", file=sys.stderr)
+
+    # The download is deleted once it has been read
+    with tempfile.TemporaryDirectory() as tmpdir:
+        rclone_copy(remote, tmpdir)
+        return gpd.read_file(Path(tmpdir, filename))
 
 
 def list_existing_composites():
@@ -85,10 +107,25 @@ parser.add_argument(
     action="store_true",
     help="Skip composites whose image and mission metadata files already exist on S3.",
 )
+parser.add_argument(
+    "--local-images", help=f"Local {IMAGES_FILENAME} to use instead of the one on S3"
+)
+parser.add_argument(
+    "--local-polygons",
+    help=f"Local {POLYGONS_FILENAME} to use instead of the one on S3",
+)
 args = parser.parse_args()
 
-imagery_metadata = gpd.read_file(IMAGERY_METADATA_FILE)
-boundary_metadata = gpd.read_file(BOUNDARY_METADATA_FILE)
+# Mixing a local file with one from S3 could combine the results of different pairing runs
+if bool(args.local_images) != bool(args.local_polygons):
+    parser.error("Provide both --local-images and --local-polygons, or neither")
+
+if args.local_images:
+    imagery_metadata = gpd.read_file(args.local_images)
+    boundary_metadata = gpd.read_file(args.local_polygons)
+else:
+    imagery_metadata = read_gpkg_from_s3(IMAGES_FILENAME)
+    boundary_metadata = read_gpkg_from_s3(POLYGONS_FILENAME)
 
 existing_composites = list_existing_composites() if args.skip_existing else set()
 

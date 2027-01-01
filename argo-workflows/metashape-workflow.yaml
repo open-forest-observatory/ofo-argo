@@ -182,7 +182,7 @@ spec:
     #    - Purpose: Argo workflow orchestration and scheduling
     #    - Contains: enabled flags (match_photos_enabled, build_mesh_enabled), resource
     #      requests (cpu_request, memory_request, gpu_resource), file paths (config,
-    #      project_name), download settings (imagery_zip_downloads), derived values
+    #      project_name), download settings (imagery_paths), derived values
     #    - Used by: Argo `when` conditions, dependency logic, resource allocation,
     #      file path references
     #    - Example fields: imagery_download_enabled, match_photos_use_gpu,
@@ -231,8 +231,8 @@ spec:
             when: "{{=sprig.fromJson(tasks['load-config'].outputs.result).imagery_download_enabled == 'true'}}"
             arguments:
               parameters:
-                - name: imagery-zip-downloads
-                  value: "{{=toJson(sprig.fromJson(tasks['load-config'].outputs.result).imagery_zip_downloads)}}"
+                - name: imagery-paths
+                  value: "{{=toJson(sprig.fromJson(tasks['load-config'].outputs.result).imagery_paths)}}"
                 - name: project-name
                   value: "{{inputs.parameters.project-name}}"
                   # TODO, check that this is the right way to parse the config
@@ -648,11 +648,12 @@ spec:
             value: "{{workflow.parameters.PROGRESS_INTERVAL_PCT}}"
 
     # --------- S3 IMAGERY DOWNLOAD ---------
-    # Downloads and extracts zip files containing imagery from S3
+    # Downloads the images of each mission from S3, given a JSON list of the paths of mission folders.
+    # Paths of zip files are also accepted, for backward compatibility with older configs.
     - name: download-imagery
       inputs:
         parameters:
-          - name: imagery-zip-downloads
+          - name: imagery-paths
           - name: project-name
           - name: s3-imagery-subset-path
       # Ensure CPU pods only schedule on CPU nodes (labeled by NFD based on nodegroup name)
@@ -665,8 +666,8 @@ spec:
             mountPath: /data
         command: ["python3", "/app/download_imagery.py"]
         env:
-          - name: IMAGERY_ZIP_URLS
-            value: "{{inputs.parameters.imagery-zip-downloads}}"
+          - name: IMAGERY_PATHS
+            value: "{{inputs.parameters.imagery-paths}}"
           - name: DOWNLOAD_DIR
             value: "{{workflow.parameters.TEMP_WORKING_DIR}}/{{workflow.name}}/{{inputs.parameters.project-name}}/photogrammetry/downloaded-raw-imagery"
           - name: S3_IMAGERY_SUBSET_PATH
