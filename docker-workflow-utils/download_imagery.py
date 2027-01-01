@@ -38,8 +38,13 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Set
 
-from rclone_utils import (list_s3_files, rclone, s3_folder_exists, s3_remote,
-                          unzip_and_delete)
+from rclone_utils import (
+    list_s3_files,
+    rclone,
+    s3_folder_exists,
+    s3_remote,
+    unzip_and_delete,
+)
 
 # Folder within each mission folder on S3 that contains the images
 IMAGES_SUBFOLDER = "images/full"

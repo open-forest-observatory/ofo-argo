@@ -40,12 +40,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import geopandas as gpd
-from add_agl_summary_to_mission_metadata import (LEGACY_CAMERA_COLUMN_NAMES,
-                                                 compute_agl_summary,
-                                                 discover_missions,
-                                                 download_s3_file,
-                                                 get_s3_client, s3_key_exists,
-                                                 upload_s3_file)
+from add_agl_summary_to_mission_metadata import (
+    LEGACY_CAMERA_COLUMN_NAMES,
+    compute_agl_summary,
+    discover_missions,
+    download_s3_file,
+    get_s3_client,
+    s3_key_exists,
+    upload_s3_file,
+)
 
 # Dummy composite used for testing
 EXCLUDED_COMPOSITES = {"000000_000000"}
