@@ -15,6 +15,7 @@ resources:
 - https://github.com/argoproj/argo-workflows/releases/download/v4.1.6/install.yaml
 - workflow-executor-rbac.yaml
 - argo-ui-access.yaml
+- workflow-limits-configmap.yaml
 patches:
 # Merged into the empty workflow-controller-configmap that install.yaml ships.
 - path: workflow-controller-configmap.yaml

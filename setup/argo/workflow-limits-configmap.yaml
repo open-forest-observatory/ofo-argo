@@ -1,0 +1,16 @@
+# Limits that are shared by all running workflows, unlike a workflow file's `parallelism`, which
+# limits each workflow separately. Workflow templates refer to these keys as semaphores
+# (https://argo-workflows.readthedocs.io/en/latest/synchronization/).
+#
+# Applied via setup/argo/kustomization.yaml. To change only the limits, this file can also be
+# applied on its own. Changes take effect on running workflows, with no restart needed:
+#   kubectl apply --server-side -f setup/argo/workflow-limits-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workflow-limits
+  namespace: argo
+data:
+  # Metashape projects being processed at once, across all runs of metashape-workflow.yaml. Limited
+  # by the shared storage for in-process files and the number of Metashape licenses.
+  metashape-projects: "18"

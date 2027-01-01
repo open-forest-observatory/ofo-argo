@@ -71,7 +71,8 @@ spec:
     # the 'main' template defines the order of high-level steps to be completed in the workflow.
     # the 'process-projects' step has a looping directive (withParam) which goes through each project and processes it.
     - name: main
-      # Max concurrent projects to process in parallel. Edit this value directly to change.
+      # Max concurrent projects to process in parallel within this workflow. Edit this value directly
+      # to change. All metashape workflows also share a limit (see process-project-workflow).
       # (Argo doesn't support parameter substitution for integer fields like parallelism)
       parallelism: 18
       steps:
@@ -198,6 +199,13 @@ spec:
     # This separation keeps orchestration logic (Argo) independent from processing
     # parameters (Metashape), making the workflow easier to maintain and extend.
     - name: process-project-workflow
+      # Max concurrent projects across all metashape workflows on the cluster. The limit is set in
+      # setup/argo/workflow-limits-configmap.yaml, which must be applied to the cluster first.
+      synchronization:
+        semaphores:
+          - configMapKeyRef:
+              name: workflow-limits
+              key: metashape-projects
       inputs:
         parameters:
           - name: project-name

@@ -70,6 +70,8 @@ We install Argo with [Kustomize](https://kustomize.io/) (built into `kubectl`), 
   release's empty `workflow-controller-configmap`
 - the service account and permissions that workflow pods run with (`workflow-executor-rbac.yaml`)
 - the service account and token for logging in to the Argo UI (`argo-ui-access.yaml`)
+- limits shared by all running workflows, such as the number of Metashape projects processed at once
+  (`workflow-limits-configmap.yaml`)
 
 Because our configuration is part of the same install, it can't be lost by re-installing or
 upgrading Argo. (Applying `install.yaml` on its own replaces the controller configuration with an

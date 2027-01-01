@@ -463,6 +463,22 @@ directly in the workflow file before submitting.** The default is set to `10`.
     so this value must be hardcoded in the workflow file. This is an [known issue](https://github.com/argoproj/argo-workflows/issues/1780) with Argo and we
     should look for it to be resovled so we can implement it as a command line parameter.
 
+### Limit shared by all metashape workflows
+
+`parallelism` limits each workflow separately, so several workflows running at once could exceed the
+available storage and licenses. `metashape-workflow.yaml` therefore also uses a limit that is shared by
+all metashape workflows on the cluster. Projects over the limit wait, and start in order of workflow
+priority, then workflow age. Since both limits apply, a single workflow never runs more projects than
+its own `parallelism`.
+
+The shared limit is `metashape-projects` in `setup/argo/workflow-limits-configmap.yaml`. To change it,
+edit that file and apply it. This also affects workflows that are already running (but does not stop
+projects already in progress):
+
+```bash
+kubectl apply --server-side -f setup/argo/workflow-limits-configmap.yaml
+```
+
 ### Adjusting parallelism on a running workflow
 
 If you need to increase or decrease parallelism while a workflow is already running, you can patch
